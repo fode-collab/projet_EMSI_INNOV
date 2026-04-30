@@ -1,0 +1,11 @@
+Flask
+Flask-SQLAlchemy
+Flask-Migrate
+python-dotenv
+Werkzeug
+pandas
+scikit-learn
+torch
+torchvision
+Pillow
+flask-cors
