@@ -1,6 +1,7 @@
 import os
 import random
 import json
+import google.generativeai as genai
 from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 from app import db
@@ -8,6 +9,12 @@ from app.models import Farmer, CapteurIoT, ImageSol
 from app.utils import analyser_image_avec_ia, recommander_culture, recommander_engrais
 
 bp = Blueprint('main', __name__)
+
+# --- Configuration de l'IA Générative (ChatGPT-like) ---
+# Obtenez une clé gratuite sur https://aistudio.google.com/
+GEMINI_API_KEY = "AIzaSyCekmVBaCovIfHbwt2s4jdlhITJbFMi55Y" 
+genai.configure(api_key=GEMINI_API_KEY)
+model_ai = genai.GenerativeModel('gemini-flash-latest')
 
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}
 
@@ -113,6 +120,20 @@ def donnees_capteur():
         db.session.add(nouveau_capteur)
         db.session.commit()
 
+        # Mettre à jour les données en temps réel pour le dashboard
+        capteur_type = data['type'].lower()
+        if capteur_type == 'humidite':
+            LATEST_SENSORS_DATA['humidite'] = valeur
+            
+            # Logique d'irrigation intelligente
+            if PUMP_STATE['mode'] == 'auto':
+                if valeur < 40:
+                    PUMP_STATE['isActive'] = True
+                elif valeur > 70:
+                    PUMP_STATE['isActive'] = False
+        elif capteur_type in LATEST_SENSORS_DATA:
+            LATEST_SENSORS_DATA[capteur_type] = valeur
+
         return jsonify({
             'message': 'Données du capteur enregistrées avec succès',
             'data': nouveau_capteur.to_dict()
@@ -122,24 +143,30 @@ def donnees_capteur():
         db.session.rollback()
         return jsonify({'error': str(e)}), 500
 
-# Variables en mémoire pour la simulation de l'automatisation
+# Variables en mémoire pour la simulation et le contrôle en temps réel
 PUMP_STATE = {
     'isActive': False,
     'mode': 'manuel'
 }
 
+LATEST_SENSORS_DATA = {
+    'humidite': 50, 
+    'temperature': 24, 
+    'ph': 6.5,
+    'N': 80,
+    'P': 40,
+    'K': 40,
+    'rainfall': 150
+}
+
 @bp.route('/api/sensors', methods=['GET'])
 def get_sensors():
-    # Simulation de données très variées pour pouvoir valider l'IA sur plusieurs cultures
-    return jsonify({
-        'humidite': random.randint(15, 95), 
-        'temperature': random.randint(15, 35), 
-        'ph': round(random.uniform(5.0, 8.0), 1),
-        'N': random.randint(10, 120),
-        'P': random.randint(10, 120),
-        'K': random.randint(10, 120),
-        'rainfall': random.randint(50, 250)
-    })
+    # On retourne les vraies données provenant de l'ESP32.
+    # Pour rendre le dashboard plus vivant, on simule de légères fluctuations sur la température 
+    # (car on n'a qu'un DHT11/capteur d'humidité dans notre setup actuel)
+    LATEST_SENSORS_DATA['temperature'] = round(LATEST_SENSORS_DATA['temperature'] + random.uniform(-0.2, 0.2), 1)
+    
+    return jsonify(LATEST_SENSORS_DATA)
 
 @bp.route('/api/pump', methods=['GET'])
 def get_pump_state():
@@ -218,3 +245,25 @@ def recommend_fertilizer():
         return jsonify(result), 200
     except ValueError:
         return jsonify({'error': 'N, P et K doivent être numériques'}), 400
+
+from app.knowledge_base import get_agricultural_answer
+
+@bp.route('/api/chat', methods=['POST'])
+def chat():
+    data = request.get_json()
+    if not data or 'message' not in data:
+        return jsonify({'error': 'Message manquant'}), 400
+    
+    user_message = data['message']
+
+    try:
+        # On essaie d'utiliser l'IA de Google (Gemini) pour une réponse "type ChatGPT"
+        # On lui donne un contexte d'expert agricole
+        prompt = f"Tu es AgriBot, un assistant expert en agriculture et IoT. Réponds de manière complète et utile à l'agriculteur : {user_message}"
+        response = model_ai.generate_content(prompt)
+        return jsonify({'response': response.text})
+    except Exception as e:
+        # Si pas de clé API ou erreur réseau, on utilise notre base de connaissances locale
+        print(f"Erreur Gemini (utilisant fallback local) : {e}")
+        response = get_agricultural_answer(user_message)
+        return jsonify({'response': response})

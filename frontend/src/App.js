@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Home, Activity, Cpu, Camera, Droplets, Thermometer, FlaskConical, Menu, Loader2, Power, Settings, AlertTriangle, CheckCircle2, Info, ChevronRight, Share2, Download } from 'lucide-react';
+import { Home, Activity, Cpu, Camera, Droplets, Thermometer, FlaskConical, Menu, Loader2, Power, Settings, AlertTriangle, CheckCircle2, Info, ChevronRight, Share2, Download, MessageCircle, Send, X } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { motion, AnimatePresence } from 'framer-motion';
+import ReactCrop, { centerCrop, makeAspectCrop } from 'react-image-crop';
+import 'react-image-crop/dist/ReactCrop.css';
+import { jsPDF } from "jspdf";
 
 // Données fictives pour le graphique (évolution de l'humidité sur une semaine)
 const chartData = [
@@ -32,12 +35,28 @@ function App() {
   const [analysisStep, setAnalysisStep] = useState(0);
   const [analysisResult, setAnalysisResult] = useState(null);
   const fileInputRef = useRef(null);
-  
+
+  // États pour le recadrage (Crop)
+  const [crop, setCrop] = useState();
+  const [completedCrop, setCompletedCrop] = useState(null);
+  const imgRef = useRef(null);
+  const [showCropModal, setShowCropModal] = useState(false);
+  const [imageToCrop, setImageToCrop] = useState(null);
+
   // Nouveaux états pour le ML
   const [cropRecommendation, setCropRecommendation] = useState(null);
   const [isLoadingCrop, setIsLoadingCrop] = useState(false);
   const [fertilizerRecommendation, setFertilizerRecommendation] = useState(null);
   const [isLoadingFertilizer, setIsLoadingFertilizer] = useState(false);
+  
+  // États pour le Chatbot
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState([
+    { role: 'bot', text: 'Bonjour ! Je suis AgriBot, votre expert agricole. Comment puis-je vous aider ?' }
+  ]);
+  const [inputMessage, setInputMessage] = useState('');
+  const [isTyping, setIsTyping] = useState(false);
+  const chatEndRef = useRef(null);
 
   const analysisSteps = [
     "Téléchargement de l'image...",
@@ -58,42 +77,188 @@ function App() {
     }
   };
 
-  const handleFileUpload = async (event) => {
+  const handleFileUpload = (event) => {
     const file = event.target.files[0];
     if (file) {
       const imageUrl = URL.createObjectURL(file);
-      setSelectedImage(imageUrl);
-      setIsAnalyzing(true);
+      setImageToCrop(imageUrl);
+      setShowCropModal(true);
+      
+      // Réinitialiser les états
       setAnalysisResult(null);
       setAnalysisStep(0);
+      setCrop(undefined);
+      setSelectedImage(null);
+    }
+    // Réinitialiser l'input pour permettre de resélectionner le même fichier
+    event.target.value = null;
+  };
 
-      // Simulation visuelle des étapes
-      const stepInterval = setInterval(() => {
-        setAnalysisStep(prev => (prev < 3 ? prev + 1 : prev));
-      }, 800);
+  const onImageLoad = (e) => {
+    const { width, height } = e.currentTarget;
+    const initialCrop = centerCrop(
+      makeAspectCrop(
+        { unit: '%', width: 90 },
+        1,
+        width,
+        height
+      ),
+      width,
+      height
+    );
+    setCrop(initialCrop);
+  };
 
-      const formData = new FormData();
-      formData.append('image', file);
-      formData.append('farmer_id', '1');
+  const handleCropComplete = async () => {
+    if (!completedCrop || !imgRef.current) return;
+    
+    const canvas = document.createElement('canvas');
+    const scaleX = imgRef.current.naturalWidth / imgRef.current.width;
+    const scaleY = imgRef.current.naturalHeight / imgRef.current.height;
+    
+    canvas.width = completedCrop.width;
+    canvas.height = completedCrop.height;
+    const ctx = canvas.getContext('2d');
+    
+    ctx.drawImage(
+      imgRef.current,
+      completedCrop.x * scaleX,
+      completedCrop.y * scaleY,
+      completedCrop.width * scaleX,
+      completedCrop.height * scaleY,
+      0,
+      0,
+      completedCrop.width,
+      completedCrop.height
+    );
+    
+    const base64Image = canvas.toDataURL('image/jpeg');
+    setSelectedImage(base64Image);
+    setShowCropModal(false);
+    
+    // Convertir en fichier pour l'envoi
+    const response = await fetch(base64Image);
+    const blob = await response.blob();
+    const file = new File([blob], "cropped_leaf.jpg", { type: "image/jpeg" });
+    
+    processUpload(file);
+  };
 
-      try {
-        const response = await axios.post('http://127.0.0.1:5000/upload_image', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' }
-        });
-        
-        if (response.data && response.data.analyse) {
-            setAnalysisResult(response.data.analyse);
-        }
-      } catch (error) {
-        console.error("Erreur d'analyse IA:", error);
-        setAnalysisResult({
-            success: false,
-            message: "Erreur lors de la communication avec le serveur Flask. Vérifiez qu'il est bien démarré."
-        });
-      } finally {
-        clearInterval(stepInterval);
-        setIsAnalyzing(false);
+  const processUpload = async (file) => {
+    setIsAnalyzing(true);
+    setAnalysisResult(null);
+    setAnalysisStep(0);
+
+    const stepInterval = setInterval(() => {
+      setAnalysisStep(prev => (prev < 3 ? prev + 1 : prev));
+    }, 800);
+
+    const formData = new FormData();
+    formData.append('image', file);
+    formData.append('farmer_id', '1');
+
+    try {
+      const response = await axios.post('http://127.0.0.1:5000/upload_image', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      if (response.data && response.data.analyse) {
+        setAnalysisResult(response.data.analyse);
       }
+    } catch (error) {
+      console.error("Erreur d'analyse IA:", error);
+      setAnalysisResult({
+        success: false,
+        message: "Erreur lors de la communication avec le serveur Flask. Vérifiez qu'il est bien démarré."
+      });
+    } finally {
+      clearInterval(stepInterval);
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleDownloadPDF = () => {
+    if (!analysisResult) return;
+    
+    const doc = new jsPDF();
+    
+    // Titre
+    doc.setFontSize(22);
+    doc.setTextColor(16, 185, 129); // Emerald 500
+    doc.text("AgriNature - Rapport de Diagnostic", 20, 20);
+    
+    // Image
+    if (selectedImage) {
+      // On utilise l'image recadrée (qui est en base64)
+      doc.addImage(selectedImage, 'JPEG', 20, 30, 80, 80);
+    }
+    
+    // Informations
+    doc.setFontSize(14);
+    doc.setTextColor(15, 23, 42); // Slate 900
+    doc.text(`Plante : ${analysisResult.plante}`, 110, 40);
+    
+    doc.setFontSize(12);
+    doc.text(`Statut : ${analysisResult.is_healthy ? 'Saine' : 'Malade'}`, 110, 50);
+    if (!analysisResult.is_healthy) {
+      doc.text(`Maladie : ${analysisResult.maladie}`, 110, 60);
+    }
+    doc.text(`Confiance IA : ${analysisResult.score_confiance}%`, 110, 70);
+    
+    // Description
+    doc.setFontSize(14);
+    doc.setTextColor(16, 185, 129);
+    doc.text("Description Pathologique", 20, 130);
+    
+    doc.setFontSize(11);
+    doc.setTextColor(71, 85, 105); // Slate 600
+    const splitDescription = doc.splitTextToSize(analysisResult.description, 170);
+    doc.text(splitDescription, 20, 140);
+    
+    // Solutions
+    const nextY = 140 + (splitDescription.length * 6) + 10;
+    doc.setFontSize(14);
+    doc.setTextColor(16, 185, 129);
+    doc.text("Protocole de Traitement", 20, nextY);
+    
+    doc.setFontSize(11);
+    doc.setTextColor(71, 85, 105);
+    let solY = nextY + 10;
+    if (analysisResult.solutions) {
+      analysisResult.solutions.forEach((sol) => {
+        const splitSol = doc.splitTextToSize(`• ${sol}`, 170);
+        doc.text(splitSol, 20, solY);
+        solY += splitSol.length * 6;
+      });
+    }
+    
+    doc.save(`Rapport_AgriNature_${analysisResult.plante.replace(/\s+/g, '_')}.pdf`);
+  };
+
+  const handleShare = async () => {
+    if (!analysisResult) return;
+    
+    const textToShare = `🌾 Diagnostic AgriNature 🌾\n\n` +
+      `🌱 Plante : ${analysisResult.plante}\n` +
+      `🩺 Statut : ${analysisResult.is_healthy ? 'Saine ✅' : 'Malade ⚠️'}\n` +
+      `${!analysisResult.is_healthy ? `🦠 Maladie : ${analysisResult.maladie}\n` : ''}` +
+      `🤖 Confiance IA : ${analysisResult.score_confiance}%\n\n` +
+      `📝 Description :\n${analysisResult.description}\n\n` +
+      `💊 Solutions :\n${analysisResult.solutions ? analysisResult.solutions.map(s => `• ${s}`).join('\n') : 'Aucune'}`;
+    
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Rapport de Diagnostic AgriNature',
+          text: textToShare,
+        });
+      } catch (err) {
+        console.log('Partage annulé ou erreur:', err);
+      }
+    } else {
+      // Fallback for browsers that don't support Web Share API
+      navigator.clipboard.writeText(textToShare);
+      alert('Rapport complet copié dans le presse-papiers ! Vous pouvez maintenant le coller (Ctrl+V) où vous le souhaitez.');
     }
   };
 
@@ -134,6 +299,29 @@ function App() {
     }
   };
 
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    if (!inputMessage.trim()) return;
+
+    const userMsg = { role: 'user', text: inputMessage };
+    setChatMessages(prev => [...prev, userMsg]);
+    setInputMessage('');
+    setIsTyping(true);
+
+    try {
+      const response = await axios.post('http://127.0.0.1:5000/api/chat', { message: inputMessage });
+      setChatMessages(prev => [...prev, { role: 'bot', text: response.data.response }]);
+    } catch (error) {
+      setChatMessages(prev => [...prev, { role: 'bot', text: "Désolé, j'ai une petite panne de connexion. Réessayez ?" }]);
+    } finally {
+      setIsTyping(false);
+    }
+  };
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMessages]);
+
   useEffect(() => {
     const fetchSensorsData = async () => {
       try {
@@ -141,10 +329,10 @@ function App() {
           axios.get('http://127.0.0.1:5000/api/sensors'),
           axios.get('http://127.0.0.1:5000/api/pump')
         ]);
-        
+
         if (sensorsRes.data) {
-           setSensorsData(sensorsRes.data);
-           if (pumpRes.data) setPumpState(pumpRes.data);
+          setSensorsData(sensorsRes.data);
+          if (pumpRes.data) setPumpState(pumpRes.data);
         }
       } catch (error) {
         console.error("Erreur capteurs: ", error);
@@ -161,7 +349,7 @@ function App() {
     <div className="flex h-screen bg-slate-50 text-slate-800 font-sans overflow-hidden">
       {/* Mobile Menu Button */}
       <div className="md:hidden absolute top-4 left-4 z-50">
-        <button 
+        <button
           onClick={() => setSidebarOpen(!sidebarOpen)}
           className="p-2 bg-emerald-600 text-white rounded-xl shadow-lg"
         >
@@ -177,7 +365,7 @@ function App() {
         shadow-2xl border-r border-slate-800
       `}>
         <div className="p-8 text-center bg-slate-900">
-          <motion.h1 
+          <motion.h1
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             className="text-2xl font-black tracking-tighter flex items-center justify-center gap-2"
@@ -188,7 +376,7 @@ function App() {
             <span>AGRI<span className="text-emerald-400">NATURE</span></span>
           </motion.h1>
         </div>
-        
+
         <nav className="flex-1 px-4 py-8 space-y-2">
           {[
             { id: 'dashboard', icon: Home, label: 'Tableau de bord', active: true },
@@ -196,9 +384,9 @@ function App() {
             { id: 'analyses', icon: Cpu, label: 'Diagnostics IA' },
             { id: 'iot', icon: Droplets, label: 'Contrôle IoT' }
           ].map((item) => (
-            <a 
+            <a
               key={item.id}
-              href={`#${item.id}`} 
+              href={`#${item.id}`}
               className={`flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all duration-200 group ${item.active ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}
             >
               <item.icon size={20} className={item.active ? 'text-white' : 'group-hover:text-emerald-400'} />
@@ -232,30 +420,30 @@ function App() {
             <button className="p-2 text-slate-400 hover:bg-slate-100 rounded-full transition-colors"><Settings size={20} /></button>
             <div className="h-8 w-px bg-slate-200 mx-2"></div>
             <div className="bg-emerald-50 px-4 py-2 rounded-full flex items-center gap-2 border border-emerald-100">
-               <span className="text-xs font-bold text-emerald-700 uppercase tracking-tighter">Live Monitor</span>
-               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
+              <span className="text-xs font-bold text-emerald-700 uppercase tracking-tighter">Live Monitor</span>
+              <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
             </div>
           </div>
         </header>
 
         <div className="p-8 space-y-8">
-          
+
           {/* Sensors Grid */}
           <div id="capteurs" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            <SensorCard 
-              icon={Droplets} 
-              label="Humidité" 
-              value={sensorsData.humidite} 
-              unit="%" 
-              color="blue" 
+            <SensorCard
+              icon={Droplets}
+              label="Humidité"
+              value={sensorsData.humidite}
+              unit="%"
+              color="blue"
               alert={sensorsData.humidite < 40 && sensorsData.humidite !== '--'}
             />
-            <SensorCard 
-              icon={Thermometer} 
-              label="Température" 
-              value={sensorsData.temperature} 
-              unit="°C" 
-              color="orange" 
+            <SensorCard
+              icon={Thermometer}
+              label="Température"
+              value={sensorsData.temperature}
+              unit="°C"
+              color="orange"
               alert={sensorsData.temperature > 35 && sensorsData.temperature !== '--'}
             />
             <SensorCard icon={FlaskConical} label="pH du Sol" value={sensorsData.ph} unit="" color="purple" />
@@ -269,10 +457,10 @@ function App() {
                 ].map((n, i) => (
                   <div key={i} className="flex flex-col items-center gap-2 w-full">
                     <div className="text-[10px] font-bold text-slate-400">{n.l}</div>
-                    <div className="w-8 bg-slate-100 rounded-full relative overflow-hidden" style={{height: '40px'}}>
-                      <motion.div 
+                    <div className="w-8 bg-slate-100 rounded-full relative overflow-hidden" style={{ height: '40px' }}>
+                      <motion.div
                         initial={{ height: 0 }}
-                        animate={{ height: `${Math.min(100, (n.v/150)*100)}%` }}
+                        animate={{ height: `${Math.min(100, (n.v / 150) * 100)}%` }}
                         className={`absolute bottom-0 left-0 right-0 ${n.c}`}
                       />
                     </div>
@@ -289,7 +477,7 @@ function App() {
               <div className="flex items-center justify-between mb-8">
                 <h3 className="text-lg font-bold text-slate-900">Activité du Sol</h3>
                 <div className="flex gap-2">
-                   <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 px-3 py-1 rounded-lg border border-slate-100">7 derniers jours</span>
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 px-3 py-1 rounded-lg border border-slate-100">7 derniers jours</span>
                 </div>
               </div>
               <div className="h-64 w-full">
@@ -297,14 +485,14 @@ function App() {
                   <LineChart data={chartData}>
                     <defs>
                       <linearGradient id="lineGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.1}/>
-                        <stop offset="95%" stopColor="#10b981" stopOpacity={0}/>
+                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.1} />
+                        <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} dy={10} />
-                    <YAxis axisLine={false} tickLine={false} tick={{fill: '#94a3b8', fontSize: 12}} />
-                    <Tooltip 
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} dy={10} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} />
+                    <Tooltip
                       contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', padding: '12px' }}
                       itemStyle={{ fontWeight: 'bold' }}
                     />
@@ -317,40 +505,40 @@ function App() {
             {/* AI Image Analysis Zone */}
             <div id="analyses" className="relative group rounded-3xl overflow-hidden shadow-2xl transition-all duration-500 hover:scale-[1.02]">
               <div className="absolute inset-0 bg-slate-900">
-                <img 
-                  src="https://images.unsplash.com/photo-1523348837708-15d4a09cfac2?ixlib=rb-1.2.1&auto=format&fit=crop&w=800&q=80" 
-                  alt="Agriculture Background" 
+                <img
+                  src="https://images.unsplash.com/photo-1523348837708-15d4a09cfac2?ixlib=rb-1.2.1&auto=format&fit=crop&w=800&q=80"
+                  alt="Agriculture Background"
                   className="w-full h-full object-cover opacity-30 mix-blend-overlay"
                 />
                 <div className="absolute inset-0 bg-gradient-to-br from-emerald-600/90 to-slate-900/95"></div>
               </div>
-              
+
               <div className="relative z-10 h-full p-8 flex flex-col items-center justify-center text-center text-white">
-                <motion.div 
+                <motion.div
                   whileHover={{ scale: 1.1, rotate: 5 }}
                   className="w-20 h-20 bg-white/10 backdrop-blur-xl rounded-2xl flex items-center justify-center mb-6 border border-white/20 shadow-2xl"
                 >
                   <Camera size={40} className="text-emerald-100" />
                 </motion.div>
-                
+
                 <h3 className="text-2xl font-black mb-3 tracking-tight">Scanner de Santé IA</h3>
                 <p className="text-emerald-100/70 text-sm mb-10 leading-relaxed max-w-[200px]">
                   Analyse instantanée par vision artificielle pour détecter les pathologies végétales.
                 </p>
 
-                <button 
+                <button
                   onClick={() => fileInputRef.current.click()}
                   className="w-full bg-white text-emerald-800 font-black px-8 py-4 rounded-2xl shadow-xl hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center gap-3"
                 >
                   <Camera size={20} />
                   NOUVELLE ANALYSE
                 </button>
-                <input 
-                  type="file" 
-                  ref={fileInputRef} 
-                  onChange={handleFileUpload} 
-                  className="hidden" 
-                  accept="image/*" 
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileUpload}
+                  className="hidden"
+                  accept="image/*"
                 />
               </div>
             </div>
@@ -359,7 +547,7 @@ function App() {
           {/* Analysis Results Display */}
           <AnimatePresence mode="wait">
             {selectedImage && (
-              <motion.div 
+              <motion.div
                 initial={{ opacity: 0, y: 40 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.9 }}
@@ -370,10 +558,10 @@ function App() {
                   <div className="w-full lg:w-[400px] relative">
                     <div className="rounded-[32px] overflow-hidden border-8 border-slate-100 shadow-inner h-[400px] bg-slate-50 relative group">
                       <img src={selectedImage} alt="Analyse" className="w-full h-full object-cover" />
-                      
+
                       {isAnalyzing && (
                         <>
-                          <motion.div 
+                          <motion.div
                             initial={{ top: '0%' }}
                             animate={{ top: '100%' }}
                             transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
@@ -383,7 +571,7 @@ function App() {
                         </>
                       )}
                     </div>
-                    
+
                     <div className="absolute -bottom-4 -right-4 bg-white p-4 rounded-3xl shadow-xl border border-slate-100 flex items-center gap-3">
                       <div className="bg-emerald-500 p-2 rounded-xl"><CheckCircle2 size={24} className="text-white" /></div>
                       <div>
@@ -409,7 +597,19 @@ function App() {
                         </div>
                       </div>
                     ) : analysisResult ? (
-                      <motion.div 
+                      analysisResult.success === false ? (
+                        <motion.div
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          className="h-full flex flex-col items-center justify-center p-8 text-center"
+                        >
+                          <AlertTriangle size={64} className="text-rose-500 mb-6" />
+                          <h3 className="text-2xl font-black text-slate-900 mb-4">Erreur d'Analyse</h3>
+                          <p className="text-slate-600 font-medium mb-6">{analysisResult.message}</p>
+                          <button onClick={() => setSelectedImage(null)} className="px-6 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl font-bold text-slate-700 transition-colors">Réessayer</button>
+                        </motion.div>
+                      ) : (
+                      <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         className="h-full flex flex-col"
@@ -430,20 +630,20 @@ function App() {
                               </div>
                             )}
                             <p className="text-emerald-600 font-bold mt-2 flex items-center gap-2">
-                               <Info size={16} /> Espèce identifiée : {analysisResult.plante}
+                              <Info size={16} /> Espèce identifiée : {analysisResult.plante}
                             </p>
                           </div>
-                          
+
                           {/* Circular Confidence Gauge */}
                           <div className="relative w-28 h-28 flex items-center justify-center bg-slate-50 rounded-full border-4 border-white shadow-xl">
                             <svg className="w-24 h-24 transform -rotate-90">
                               <circle cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent" className="text-slate-200" />
-                              <motion.circle 
+                              <motion.circle
                                 initial={{ strokeDasharray: "0 251" }}
                                 animate={{ strokeDasharray: `${(analysisResult.score_confiance / 100) * 251} 251` }}
                                 transition={{ duration: 1.5, ease: "easeOut" }}
-                                cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent" 
-                                className={analysisResult.score_confiance > 80 ? "text-emerald-500" : "text-amber-500"} 
+                                cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent"
+                                className={analysisResult.score_confiance > 80 ? "text-emerald-500" : "text-amber-500"}
                               />
                             </svg>
                             <div className="absolute text-center">
@@ -470,7 +670,7 @@ function App() {
                               Protocole de Traitement
                             </h4>
                             <ul className="space-y-3 flex-1">
-                              {analysisResult.solutions.map((sol, i) => (
+                              {analysisResult.solutions && analysisResult.solutions.map((sol, i) => (
                                 <li key={i} className="text-sm font-medium flex items-start gap-3">
                                   <div className="mt-1 bg-emerald-400 p-0.5 rounded-full"><ChevronRight size={12} className="text-emerald-900" /></div>
                                   {sol}
@@ -478,16 +678,17 @@ function App() {
                               ))}
                             </ul>
                             <div className="mt-6 flex gap-2">
-                               <button className="flex-1 bg-white/10 hover:bg-white/20 transition py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
-                                  <Download size={14} /> Rapport PDF
-                               </button>
-                               <button className="flex-1 bg-emerald-500 hover:bg-emerald-400 transition py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
-                                  <Share2 size={14} /> Partager
-                               </button>
+                              <button onClick={handleDownloadPDF} className="flex-1 bg-white/10 hover:bg-white/20 transition py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
+                                <Download size={14} /> Rapport PDF
+                              </button>
+                              <button onClick={handleShare} className="flex-1 bg-emerald-500 hover:bg-emerald-400 transition py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
+                                <Share2 size={14} /> Partager
+                              </button>
                             </div>
                           </div>
                         </div>
                       </motion.div>
+                      )
                     ) : null}
                   </div>
                 </div>
@@ -495,9 +696,72 @@ function App() {
             )}
           </AnimatePresence>
 
+          {/* IoT Control Section */}
+          <div id="iot" className="bg-white rounded-[40px] p-8 shadow-sm border border-slate-200">
+            <div className="flex items-center gap-3 mb-8">
+              <div className="bg-emerald-100 p-2 rounded-xl text-emerald-600"><Droplets size={24} /></div>
+              <h3 className="text-xl font-black text-slate-900 tracking-tight">Contrôle de l'Irrigation</h3>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              <div className="space-y-6">
+                <div>
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Mode de Fonctionnement</p>
+                  <div className="flex bg-slate-100 p-1.5 rounded-2xl w-fit">
+                    <button
+                      onClick={() => togglePump('mode', 'manuel')}
+                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'manuel' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      MANUEL
+                    </button>
+                    <button
+                      onClick={() => togglePump('mode', 'auto')}
+                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'auto' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      AUTOMATIQUE (IA)
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Commande Directe</p>
+                  <button
+                    disabled={pumpState.mode === 'auto'}
+                    onClick={() => togglePump('isActive', !pumpState.isActive)}
+                    className={`
+                      w-full py-4 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-3 shadow-lg
+                      ${pumpState.mode === 'auto' ? 'bg-slate-50 text-slate-300 cursor-not-allowed shadow-none' : 
+                        pumpState.isActive ? 'bg-rose-500 text-white shadow-rose-200 hover:bg-rose-600' : 'bg-emerald-500 text-white shadow-emerald-200 hover:bg-emerald-600'}
+                    `}
+                  >
+                    <Power size={20} />
+                    {pumpState.isActive ? "ARRÊTER LA POMPE" : "DÉMARRER LA POMPE"}
+                  </button>
+                  {pumpState.mode === 'auto' && (
+                    <p className="mt-3 text-[10px] font-bold text-emerald-600 uppercase flex items-center gap-2">
+                      <Info size={12} /> L'IA gère actuellement l'arrosage selon l'humidité du sol.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-slate-50 rounded-[32px] p-8 border border-slate-100 flex flex-col items-center justify-center text-center">
+                <div className={`w-24 h-24 rounded-full flex items-center justify-center mb-6 transition-all duration-500 ${pumpState.isActive ? 'bg-emerald-500 text-white shadow-2xl shadow-emerald-500/50 animate-pulse' : 'bg-slate-200 text-slate-400'}`}>
+                  <Droplets size={48} />
+                </div>
+                <h4 className="text-lg font-black text-slate-800 mb-1">
+                  {pumpState.isActive ? "Pompe en cours d'utilisation" : "Pompe à l'arrêt"}
+                </h4>
+                <p className="text-sm text-slate-500 font-medium">
+                  {pumpState.mode === 'auto' ? "Gestion intelligente activée" : "Mode manuel activé"}
+                </p>
+              </div>
+            </div>
+          </div>
+
           {/* Machine Learning Assistants Section */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            <AssistantCard 
+            <AssistantCard
               title="Recommandation de Culture"
               description="Basé sur l'analyse multivariée (Random Forest) des nutriments et du climat."
               icon={Activity}
@@ -507,7 +771,7 @@ function App() {
               onAction={handleRecommendCrop}
               actionLabel="Lancer la Prédiction"
             />
-            <AssistantCard 
+            <AssistantCard
               title="Optimisation NPK"
               description="Ajustement précis de la fertilisation pour maximiser le rendement."
               icon={FlaskConical}
@@ -520,8 +784,153 @@ function App() {
             />
           </div>
 
+          {/* Modal de Recadrage */}
+          <AnimatePresence>
+            {showCropModal && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-sm"
+              >
+                <motion.div
+                  initial={{ scale: 0.95 }}
+                  animate={{ scale: 1 }}
+                  exit={{ scale: 0.95 }}
+                  className="bg-white rounded-[32px] p-8 max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+                >
+                  <h3 className="text-2xl font-black text-slate-800 mb-2">Recadrer la feuille</h3>
+                  <p className="text-slate-500 mb-6 text-sm">Aidez l'IA en centrant la feuille malade et en retirant un maximum d'arrière-plan.</p>
+                  
+                  <div className="flex-1 overflow-auto bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 p-4 flex items-center justify-center min-h-[300px]">
+                    <ReactCrop
+                      crop={crop}
+                      onChange={c => setCrop(c)}
+                      onComplete={c => setCompletedCrop(c)}
+                      aspect={1}
+                      className="max-h-[50vh]"
+                    >
+                      <img
+                        ref={imgRef}
+                        src={imageToCrop}
+                        alt="Crop"
+                        onLoad={onImageLoad}
+                        className="max-h-[50vh] w-auto object-contain"
+                      />
+                    </ReactCrop>
+                  </div>
+                  
+                  <div className="flex justify-end gap-4 mt-8">
+                    <button
+                      onClick={() => setShowCropModal(false)}
+                      className="px-6 py-3 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-colors"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      onClick={handleCropComplete}
+                      className="px-6 py-3 rounded-xl font-bold text-white bg-emerald-500 hover:bg-emerald-600 shadow-lg shadow-emerald-500/30 transition-all flex items-center gap-2"
+                    >
+                      <CheckCircle2 size={20} />
+                      Valider et Analyser
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
         </div>
       </main>
+
+      {/* Floating Chatbot */}
+      <div className="fixed bottom-6 right-6 z-50">
+        <AnimatePresence>
+          {isChatOpen && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.8, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.8, y: 20 }}
+              className="absolute bottom-20 right-0 w-80 md:w-96 bg-white rounded-[32px] shadow-2xl border border-slate-200 overflow-hidden flex flex-col h-[500px]"
+            >
+              {/* Chat Header */}
+              <div className="bg-emerald-600 p-6 text-white flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="bg-white/20 p-2 rounded-lg">
+                    <Activity size={20} />
+                  </div>
+                  <div>
+                    <h4 className="font-black text-sm uppercase tracking-wider">AgriBot Expert</h4>
+                    <p className="text-[10px] text-emerald-100 font-bold">IA Connectée • En ligne</p>
+                  </div>
+                </div>
+                <button onClick={() => setIsChatOpen(false)} className="hover:bg-white/20 p-2 rounded-full transition-colors">
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Chat Messages */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50">
+                {chatMessages.map((msg, i) => (
+                  <motion.div
+                    key={i}
+                    initial={{ opacity: 0, x: msg.role === 'user' ? 20 : -20 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div className={`
+                      max-w-[85%] p-4 rounded-2xl text-sm font-medium shadow-sm
+                      ${msg.role === 'user' ? 'bg-emerald-600 text-white rounded-tr-none' : 'bg-white text-slate-700 rounded-tl-none border border-slate-100'}
+                    `}>
+                      {msg.text}
+                    </div>
+                  </motion.div>
+                ))}
+                {isTyping && (
+                  <div className="flex justify-start">
+                    <div className="bg-white p-4 rounded-2xl rounded-tl-none border border-slate-100 flex gap-1">
+                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce"></div>
+                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.2s]"></div>
+                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.4s]"></div>
+                    </div>
+                  </div>
+                )}
+                <div ref={chatEndRef} />
+              </div>
+
+              {/* Chat Input */}
+              <form onSubmit={handleSendMessage} className="p-4 bg-white border-t border-slate-100 flex gap-2">
+                <input
+                  type="text"
+                  value={inputMessage}
+                  onChange={(e) => setInputMessage(e.target.value)}
+                  placeholder="Posez votre question..."
+                  className="flex-1 bg-slate-100 border-none rounded-xl px-4 py-3 text-sm font-medium focus:ring-2 focus:ring-emerald-500 transition-all outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!inputMessage.trim()}
+                  className="bg-emerald-600 text-white p-3 rounded-xl hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-all shadow-lg shadow-emerald-600/20"
+                >
+                  <Send size={20} />
+                </button>
+              </form>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <motion.button
+          whileHover={{ scale: 1.1 }}
+          whileTap={{ scale: 0.9 }}
+          onClick={() => setIsChatOpen(!isChatOpen)}
+          className={`
+            w-16 h-16 rounded-full flex items-center justify-center shadow-2xl transition-all duration-300
+            ${isChatOpen ? 'bg-slate-900 text-white' : 'bg-emerald-600 text-white'}
+          `}
+        >
+          {isChatOpen ? <X size={28} /> : <MessageCircle size={28} />}
+        </motion.button>
+      </div>
     </div>
   );
 }
@@ -536,7 +945,7 @@ function SensorCard({ icon: Icon, label, value, unit, color, alert }) {
   };
 
   return (
-    <motion.div 
+    <motion.div
       whileHover={{ y: -5 }}
       className={`bg-white rounded-3xl p-6 shadow-sm border transition-all duration-300 ${alert ? 'border-rose-300 bg-rose-50' : 'border-slate-200'}`}
     >
@@ -576,10 +985,10 @@ function AssistantCard({ title, description, icon: Icon, color, loading, result,
           <h4 className={`font-black text-lg ${theme.text}`}>{title}</h4>
         </div>
         <p className="text-sm text-slate-600 mb-8 leading-relaxed font-medium">{description}</p>
-        
+
         <AnimatePresence>
           {result && (
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               className="bg-white p-6 rounded-2xl mb-8 border border-white shadow-xl shadow-slate-200/50"
@@ -601,8 +1010,8 @@ function AssistantCard({ title, description, icon: Icon, color, loading, result,
           )}
         </AnimatePresence>
       </div>
-      
-      <button 
+
+      <button
         onClick={onAction}
         disabled={loading}
         className={`w-full ${theme.btn} text-white py-4 rounded-2xl font-black text-sm transition-all duration-300 shadow-lg active:scale-95 flex justify-center items-center gap-3`}

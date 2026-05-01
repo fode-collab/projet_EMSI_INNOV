@@ -10,6 +10,7 @@ from torchvision import transforms
 from PIL import Image, ImageOps
 import io
 import re
+import rembg
 
 from app.ai_model import ResNet9
 from app.disease_info import disease_dic
@@ -84,7 +85,9 @@ def analyser_image_avec_ia(image_path):
     
     try:
         device = next(disease_model.parameters()).device
+        
         image = Image.open(image_path).convert('RGB')
+        
         img_t = transform(image)
         img_u = torch.unsqueeze(img_t, 0).to(device)
         
