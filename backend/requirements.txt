@@ -10,3 +10,4 @@ torchvision
 Pillow
 flask-cors
 rembg[cpu]
+pyodbc

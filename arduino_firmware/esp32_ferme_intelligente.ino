@@ -1,21 +1,30 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <DHT.h>
 
 // --- Configuration du Wi-Fi ---
-const char* ssid = "VOTRE_NOM_DE_RESEAU_WIFI";
-const char* password = "VOTRE_MOT_DE_PASSE_WIFI";
+const char* ssid = "La_Fibre_dOrange_1852";
+const char* password = "ZXUD2959CHCGGFPK49";
 
 // --- Configuration du Serveur Flask ---
 // Remplacez par l'adresse IP locale de votre PC (ex: 192.168.1.15)
-const String serverUrl = "http://192.168.X.X:5000"; 
+const String serverUrl = "http://192.168.11.104:5000"; 
 
 // --- Configuration des Broches (Pins) ---
-const int PIN_HUMIDITE = 34; // Pin analogique pour le capteur de sol
-const int PIN_RELAIS = 26;   // Pin numérique pour le relais de la pompe à eau
+const int PIN_RELAIS = 18;    // Pompe à eau sur GPIO 18
+const int PIN_HUMIDITE = 34;  // Capteur de sol sur GPIO 34
+const int PIN_DHT = 15;       // Capteur DHT11 sur GPIO 15
+
+// --- Configuration DHT ---
+#define DHTTYPE DHT11
+DHT dht(PIN_DHT, DHTTYPE);
 
 void setup() {
   Serial.begin(115200);
   delay(1000);
+
+  // Initialisation DHT
+  dht.begin();
 
   // Configuration du Relais
   pinMode(PIN_RELAIS, OUTPUT);
@@ -35,67 +44,82 @@ void setup() {
   Serial.println("Wi-Fi connecté.");
   Serial.println("Adresse IP : ");
   Serial.println(WiFi.localIP());
+
+  // Rappel Montage
+  Serial.println("\n--- RAPPEL MONTAGE PHYSIQUE ---");
+  Serial.println("V5 ESP32 -> Ligne Rouge (+)");
+  Serial.println("GND ESP32 -> Ligne Bleue (-)");
+  Serial.println("Relais (S) -> G18");
+  Serial.println("DHT11 (S) -> G15");
+  Serial.println("Humidité Sol (AO) -> G34");
+  Serial.println("-------------------------------\n");
 }
 
 void loop() {
   if(WiFi.status() == WL_CONNECTED){
     
     // ==========================================
-    // 1. LECTURE DES DONNÉES DU CAPTEUR
+    // 1. LECTURE DES DONNÉES DES CAPTEURS
     // ==========================================
-    // Lecture brute du capteur d'humidité du sol (0 sec à 4095 dans l'eau)
-    int valeurBruteHumidite = analogRead(PIN_HUMIDITE);
     
-    // Le convertir en pourcentage (0% à 100%). À calibrer selon votre capteur !
-    // Par exemple: 4000 = sec (0%), 1500 = mouillé (100%)
-    int pourcentageHumidite = map(valeurBruteHumidite, 4000, 1500, 0, 100);
-    
-    // Limitation entre 0 et 100
-    if(pourcentageHumidite > 100) pourcentageHumidite = 100;
-    if(pourcentageHumidite < 0) pourcentageHumidite = 0;
+    // Lecture Air (DHT11)
+    float temp_air = dht.readTemperature();
+    float hum_air = dht.readHumidity();
 
-    // ==========================================
-    // 2. ENVOI DES DONNÉES AU BACKEND (POST)
-    // ==========================================
+    // Lecture Sol (Capteur analogique)
+  if (WiFi.status() == WL_CONNECTED) {
+    unsigned long tempsActuel = millis();
+
+    // --- 1. VÉRIFICATION DE LA POMPE (Toutes les 500ms pour être réactif) ---
     HTTPClient http;
-    http.begin(serverUrl + "/donnees_capteur"); // Votre route API actuelle
-    http.addHeader("Content-Type", "application/json");
-
-    // Création du message JSON pour l'humidité
-    String jsonPayload = "{\"type\":\"humidite\", \"valeur\":" + String(pourcentageHumidite) + ", \"farmer_id\":1}";
-    
-    int httpResponseCode = http.POST(jsonPayload);
-    Serial.print("Code Réponse POST Humidité : ");
-    Serial.println(httpResponseCode);
-    http.end();
-
-
-    // ==========================================
-    // 3. VÉRIFICATION DE LA POMPE (GET)
-    // ==========================================
     http.begin(serverUrl + "/api/pump");
-    int httpGetResponseCode = http.GET();
+    http.setTimeout(2000); 
+    int httpGetCode = http.GET();
     
-    if (httpGetResponseCode > 0) {
+    if (httpGetCode > 0) {
       String payload = http.getString();
-      Serial.println("État de la pompe reçu : " + payload);
       
-      // Analyse très simplifiée du texte (Dans un vrai projet, utiliser la librairie ArduinoJson)
-      // Si on trouve "isActive":true dans la réponse, on active la pompe
-      if(payload.indexOf("\"isActive\":true") > 0 || payload.indexOf("\"isActive\": true") > 0) {
-        digitalWrite(PIN_RELAIS, HIGH); // Allume la pompe
-        Serial.println("Actionneur : POMPE ALLUMÉE");
+      // Sécurité locale : On lit l'humidité pour vérifier si on peut allumer
+      int valeurBrute = analogRead(PIN_HUMIDITE);
+      int hum_sol = map(valeurBrute, 4000, 1500, 0, 100);
+      hum_sol = constrain(hum_sol, 0, 100);
+
+      // Logique : ON seulement si le serveur dit OUI et que l'humidité est <= 15
+      if ((payload.indexOf("\"isActive\":true") > 0 || payload.indexOf("\"isActive\": true") > 0) && hum_sol <= 15) {
+        digitalWrite(PIN_RELAIS, HIGH);
       } else {
-        digitalWrite(PIN_RELAIS, LOW);  // Éteint la pompe
-        Serial.println("Actionneur : POMPE ÉTEINTE");
+        digitalWrite(PIN_RELAIS, LOW); // OFF immédiat si bouton cliqué ou humidité OK
       }
     }
     http.end();
 
+    // --- 2. ENVOI DES DONNÉES CAPTEURS (Toutes les 5 secondes) ---
+    if (tempsActuel - dernierEnvoiCapteurs >= intervalleCapteurs) {
+      dernierEnvoiCapteurs = tempsActuel;
+
+      float temp_air = dht.readTemperature();
+      float hum_air = dht.readHumidity();
+      int valeurBrute = analogRead(PIN_HUMIDITE);
+      int hum_sol = map(valeurBrute, 4000, 1500, 0, 100);
+      hum_sol = constrain(hum_sol, 0, 100);
+
+      http.begin(serverUrl + "/api/data");
+      http.addHeader("Content-Type", "application/json");
+      
+      String json = "{\"temp_air\":" + String(temp_air) + 
+                    ",\"hum_air\":" + String(hum_air) + 
+                    ",\"hum_sol\":" + String(hum_sol) + 
+                    ",\"farmer_id\":1}";
+      
+      http.POST(json);
+      http.end();
+      
+      Serial.printf("Données envoyées - Sol: %d%% | T: %.1f | H: %.1f\n", hum_sol, temp_air, hum_air);
+    }
+
   } else {
-    Serial.println("Erreur : Wi-Fi déconnecté");
+    Serial.println("Wi-Fi déconnecté !");
   }
 
-  // Attendre 5 secondes avant la prochaine lecture
-  delay(5000);
+  delay(500); // Délai minimal pour ne pas saturer l'ESP32
 }

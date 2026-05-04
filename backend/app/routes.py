@@ -89,28 +89,69 @@ def upload_image():
     return jsonify({'error': 'Type de fichier non autorisé (png, jpg, jpeg, gif, webp)'}), 400
 
 @bp.route('/donnees_capteur', methods=['POST'])
+@bp.route('/api/data', methods=['POST'])
 def donnees_capteur():
     data = request.get_json()
     
     if not data:
         return jsonify({'error': 'Données JSON invalides ou manquantes'}), 400
 
+    # Vérification du format (nouveau format multi-capteurs ou ancien format simple)
+    is_multi = all(k in data for k in ['temp_air', 'hum_air', 'hum_sol', 'farmer_id'])
+    
+    if is_multi:
+        farmer_id = data['farmer_id']
+        # Vérifie si le Farmer existe
+        farmer = Farmer.query.get(farmer_id)
+        if not farmer:
+            return jsonify({'error': 'Farmer introuvable'}), 404
+
+        try:
+            # Préparation des données à enregistrer
+            readings = [
+                {'type': 'temperature', 'valeur': float(data['temp_air'])},
+                {'type': 'humidite_air', 'valeur': float(data['hum_air'])},
+                {'type': 'humidite', 'valeur': float(data['hum_sol'])}
+            ]
+
+            for r in readings:
+                nouveau_capteur = CapteurIoT(
+                    type=r['type'],
+                    valeur=r['valeur'],
+                    farmer_id=farmer_id
+                )
+                db.session.add(nouveau_capteur)
+                
+                # Mise à jour des données en temps réel
+                if r['type'] == 'temperature':
+                    LATEST_SENSORS_DATA['temperature'] = r['valeur']
+                elif r['type'] == 'humidite':
+                    LATEST_SENSORS_DATA['humidite'] = r['valeur']
+                elif r['type'] == 'humidite_air':
+                    LATEST_SENSORS_DATA['humidite_air'] = r['valeur']
+
+            db.session.commit()
+            return jsonify({
+                'message': 'Données multi-capteurs enregistrées avec succès',
+                'pump_state': PUMP_STATE
+            }), 201
+
+        except Exception as e:
+            db.session.rollback()
+            return jsonify({'error': str(e)}), 500
+
+    # --- Ancien format (rétrocompatibilité) ---
     required_fields = ['type', 'valeur', 'farmer_id']
     if not all(field in data for field in required_fields):
-        return jsonify({'error': f'Les champs suivants sont requis : {required_fields}'}), 400
+        return jsonify({'error': 'Format de données non reconnu. Attendu: multi-capteurs ou type/valeur/farmer_id'}), 400
 
     # Vérifie si le Farmer existe
     farmer = Farmer.query.get(data['farmer_id'])
     if not farmer:
         return jsonify({'error': 'Farmer introuvable'}), 404
 
-    # Validation du type numérique
     try:
         valeur = float(data['valeur'])
-    except ValueError:
-        return jsonify({'error': 'Le champ valeur doit être numérique'}), 400
-
-    try:
         nouveau_capteur = CapteurIoT(
             type=data['type'],
             valeur=valeur,
@@ -120,24 +161,14 @@ def donnees_capteur():
         db.session.add(nouveau_capteur)
         db.session.commit()
 
-        # Mettre à jour les données en temps réel pour le dashboard
+        # Mettre à jour les données en temps réel
         capteur_type = data['type'].lower()
         if capteur_type == 'humidite':
             LATEST_SENSORS_DATA['humidite'] = valeur
-            
-            # Logique d'irrigation intelligente
-            if PUMP_STATE['mode'] == 'auto':
-                if valeur < 40:
-                    PUMP_STATE['isActive'] = True
-                elif valeur > 70:
-                    PUMP_STATE['isActive'] = False
         elif capteur_type in LATEST_SENSORS_DATA:
             LATEST_SENSORS_DATA[capteur_type] = valeur
 
-        return jsonify({
-            'message': 'Données du capteur enregistrées avec succès',
-            'data': nouveau_capteur.to_dict()
-        }), 201
+        return jsonify({'message': 'Donnée enregistrée avec succès'}), 201
         
     except Exception as e:
         db.session.rollback()
@@ -152,6 +183,7 @@ PUMP_STATE = {
 LATEST_SENSORS_DATA = {
     'humidite': 50, 
     'temperature': 24, 
+    'humidite_air': 45,
     'ph': 6.5,
     'N': 80,
     'P': 40,
@@ -256,14 +288,30 @@ def chat():
     
     user_message = data['message']
 
+    # Préparation du contexte en temps réel pour l'IA
+    contexte_ferme = (
+        f"ÉTAT ACTUEL DE LA FERME :\n"
+        f"- Humidité Sol: {LATEST_SENSORS_DATA['humidite']}%\n"
+        f"- Température Air: {LATEST_SENSORS_DATA['temperature']}°C\n"
+        f"- Humidité Air: {LATEST_SENSORS_DATA['humidite_air']}%\n"
+        f"- NPK: N={LATEST_SENSORS_DATA['N']}, P={LATEST_SENSORS_DATA['P']}, K={LATEST_SENSORS_DATA['K']}\n"
+        f"- Pompe: {'ALLUMÉE' if PUMP_STATE['isActive'] else 'ÉTEINTE'} (Mode: {PUMP_STATE['mode']})\n"
+    )
+
     try:
-        # On essaie d'utiliser l'IA de Google (Gemini) pour une réponse "type ChatGPT"
-        # On lui donne un contexte d'expert agricole
-        prompt = f"Tu es AgriBot, un assistant expert en agriculture et IoT. Réponds de manière complète et utile à l'agriculteur : {user_message}"
+        # Prompt enrichi pour transformer l'IA en véritable expert AgriNature
+        prompt = (
+            f"Tu es AgriBot, l'IA experte du système AgriNature. "
+            f"Voici les données réelles des capteurs de la ferme : \n{contexte_ferme}\n"
+            f"Réponds de manière professionnelle et utile à l'agriculteur sur ses cultures ou son système IoT : {user_message}"
+        )
+        
         response = model_ai.generate_content(prompt)
         return jsonify({'response': response.text})
+        
     except Exception as e:
-        # Si pas de clé API ou erreur réseau, on utilise notre base de connaissances locale
-        print(f"Erreur Gemini (utilisant fallback local) : {e}")
-        response = get_agricultural_answer(user_message)
-        return jsonify({'response': response})
+        print(f"Erreur Gemini (Clé probablement invalide) : {e}")
+        # Fallback intelligent qui utilise quand même les données locales
+        return jsonify({
+            'response': f"Je vois que l'humidité de ton sol est à {LATEST_SENSORS_DATA['humidite']}%. Pour l'instant, je ne peux pas accéder à ma base de connaissances complète, mais n'hésite pas à surveiller le dashboard !"
+        })
