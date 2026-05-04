@@ -12,9 +12,9 @@ bp = Blueprint('main', __name__)
 
 # --- Configuration de l'IA Générative (ChatGPT-like) ---
 # Obtenez une clé gratuite sur https://aistudio.google.com/
-GEMINI_API_KEY = "AIzaSyCekmVBaCovIfHbwt2s4jdlhITJbFMi55Y" 
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") 
 genai.configure(api_key=GEMINI_API_KEY)
-model_ai = genai.GenerativeModel('gemini-flash-latest')
+model_ai = genai.GenerativeModel('gemini-2.5-flash')
 
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}
 

@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Home, Activity, Cpu, Camera, Droplets, Thermometer, FlaskConical, Menu, Loader2, Power, Settings, AlertTriangle, CheckCircle2, Info, ChevronRight, Share2, Download, MessageCircle, Send, X } from 'lucide-react';
+import { Home, Activity, Cpu, Camera, Droplets, Thermometer, FlaskConical, Menu, Loader2, Power, Settings, AlertTriangle, CheckCircle2, Info, ChevronRight, Share2, Download, MessageCircle, Send, X, Moon, Sun } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactCrop, { centerCrop, makeAspectCrop } from 'react-image-crop';
 import 'react-image-crop/dist/ReactCrop.css';
 import { jsPDF } from "jspdf";
 
-// Données fictives pour le graphique (évolution de l'humidité sur une semaine)
+// Données fictives pour le graphique
 const chartData = [
   { name: 'Lun', humidite: 45 },
   { name: 'Mar', humidite: 48 },
@@ -18,7 +18,243 @@ const chartData = [
   { name: 'Dim', humidite: 52 },
 ];
 
+// --- Système de Traduction ---
+const translations = {
+  fr: {
+    dashboard_title: "Dashboard Intelligence Agricole",
+    dashboard_subtitle: "Surveillance et diagnostics en temps réel",
+    live_monitor: "Live Monitor",
+    sidebar: {
+      dashboard: "Tableau de bord",
+      monitor: "Moniteur Temps Réel",
+      diagnostics: "Diagnostics IA",
+      iot: "Contrôle IoT",
+      status: "Statut Système",
+      connected: "Serveur Flask Connecté"
+    },
+    sensors: {
+      humidity: "Humidité",
+      temperature: "Température",
+      ph: "pH du Sol",
+      npk: "Nutriments NPK",
+      alert: "Attention: Seuil Critique"
+    },
+    charts: {
+      soil_activity: "Activité du Sol",
+      last_7_days: "7 derniers jours"
+    },
+    ai_scanner: {
+      title: "Scanner de Santé IA",
+      subtitle: "Analyse instantanée par vision artificielle pour détecter les pathologies végétales.",
+      button: "NOUVELLE ANALYSE",
+      steps: ["Téléchargement...", "Traitement IA...", "Identification...", "Finalisation..."],
+      loading: "Calcul des réseaux de neurones...",
+      error_title: "Erreur d'Analyse",
+      retry: "Réessayer"
+    },
+    iot_control: {
+      title: "Contrôle de l'Irrigation",
+      mode: "Mode de Fonctionnement",
+      manual: "MANUEL",
+      auto: "AUTOMATIQUE (IA)",
+      direct_command: "Commande Directe",
+      start_pump: "DÉMARRER LA POMPE",
+      stop_pump: "ARRÊTER LA POMPE",
+      ia_managing: "L'IA gère actuellement l'arrosage.",
+      pump_active: "Pompe en cours d'utilisation",
+      pump_stopped: "Pompe à l'arrêt",
+      auto_enabled: "Gestion intelligente activée",
+      manual_enabled: "Mode manuel activé"
+    },
+    ml_assistants: {
+      crop_title: "Recommandation de Culture",
+      crop_desc: "Basé sur l'analyse multivariée (Random Forest) des nutriments et du climat.",
+      crop_btn: "Lancer la Prédiction",
+      fert_title: "Optimisation NPK",
+      fert_desc: "Ajustement précis de la fertilisation pour maximiser le rendement.",
+      fert_btn: "Calculer les Besoins",
+      result_ia: "Résultat IA"
+    },
+    settings: {
+      title: "Paramètres",
+      dark_mode: "Mode Sombre",
+      language: "Langue de l'interface",
+      close: "Fermer"
+    },
+    chatbot: {
+      greeting: "Bonjour ! Je suis AgriBot, votre expert agricole. Comment puis-je vous aider ?",
+      online: "IA Connectée • En ligne",
+      placeholder: "Posez votre question...",
+      error: "Désolé, j'ai une petite panne de connexion. Réessayez ?"
+    },
+    crop_modal: {
+      title: "Recadrer la feuille",
+      subtitle: "Aidez l'IA en centrant la feuille malade.",
+      cancel: "Annuler",
+      validate: "Valider et Analyser"
+    }
+  },
+  en: {
+    dashboard_title: "Agricultural Intelligence Dashboard",
+    dashboard_subtitle: "Real-time monitoring and diagnostics",
+    live_monitor: "Live Monitor",
+    sidebar: {
+      dashboard: "Dashboard",
+      monitor: "Real-time Monitor",
+      diagnostics: "AI Diagnostics",
+      iot: "IoT Control",
+      status: "System Status",
+      connected: "Flask Server Connected"
+    },
+    sensors: {
+      humidity: "Humidity",
+      temperature: "Temperature",
+      ph: "Soil pH",
+      npk: "NPK Nutrients",
+      alert: "Warning: Critical Threshold"
+    },
+    charts: {
+      soil_activity: "Soil Activity",
+      last_7_days: "Last 7 days"
+    },
+    ai_scanner: {
+      title: "AI Health Scanner",
+      subtitle: "Instant computer vision analysis to detect plant pathologies.",
+      button: "NEW ANALYSIS",
+      steps: ["Uploading...", "AI Processing...", "Identification...", "Finalizing..."],
+      loading: "Neural network calculation...",
+      error_title: "Analysis Error",
+      retry: "Retry"
+    },
+    iot_control: {
+      title: "Irrigation Control",
+      mode: "Operating Mode",
+      manual: "MANUAL",
+      auto: "AUTOMATIC (AI)",
+      direct_command: "Direct Command",
+      start_pump: "START PUMP",
+      stop_pump: "STOP PUMP",
+      ia_managing: "AI is currently managing irrigation.",
+      pump_active: "Pump in use",
+      pump_stopped: "Pump stopped",
+      auto_enabled: "Smart management enabled",
+      manual_enabled: "Manual mode enabled"
+    },
+    ml_assistants: {
+      crop_title: "Crop Recommendation",
+      crop_desc: "Based on multivariate analysis (Random Forest) of nutrients and climate.",
+      crop_btn: "Run Prediction",
+      fert_title: "NPK Optimization",
+      fert_desc: "Precise fertilizer adjustment to maximize yield.",
+      fert_btn: "Calculate Needs",
+      result_ia: "AI Result"
+    },
+    settings: {
+      title: "Settings",
+      dark_mode: "Dark Mode",
+      language: "Interface Language",
+      close: "Close"
+    },
+    chatbot: {
+      greeting: "Hello! I am AgriBot, your agricultural expert. How can I help you?",
+      online: "AI Connected • Online",
+      placeholder: "Ask your question...",
+      error: "Sorry, I have a connection problem. Try again?"
+    },
+    crop_modal: {
+      title: "Crop leaf",
+      subtitle: "Help the AI by centering the diseased leaf.",
+      cancel: "Cancel",
+      validate: "Validate & Analyze"
+    }
+  },
+  ar: {
+    dashboard_title: "لوحة تحكم الذكاء الزراعي",
+    dashboard_subtitle: "المراقبة والتشخيص في الوقت الفعلي",
+    live_monitor: "مراقبة مباشرة",
+    sidebar: {
+      dashboard: "لوحة التحكم",
+      monitor: "المراقب المباشر",
+      diagnostics: "تشخيصات الذكاء الاصطناعي",
+      iot: "التحكم في إنترنت الأشياء",
+      status: "حالة النظام",
+      connected: "خادم Flask متصل"
+    },
+    sensors: {
+      humidity: "الرطوبة",
+      temperature: "الحرارة",
+      ph: "حموضة التربة",
+      npk: "المغذيات NPK",
+      alert: "تحذير: عتبة حرجة"
+    },
+    charts: {
+      soil_activity: "نشاط التربة",
+      last_7_days: "آخر 7 أيام"
+    },
+    ai_scanner: {
+      title: "ماسح الصحة بالذكاء الاصطناعي",
+      subtitle: "تحليل فوري عبر الرؤية الحاسوبية للكشف عن أمراض النبات.",
+      button: "تحليل جديد",
+      steps: ["جاري الرفع...", "معالجة الذكاء الاصطناعي...", "تحديد الأعراض...", "اللمسات الأخيرة..."],
+      loading: "جاري حساب الشبكات العصبية...",
+      error_title: "خطأ في التحليل",
+      retry: "إعادة المحاولة"
+    },
+    iot_control: {
+      title: "التحكم في الري",
+      mode: "وضع التشغيل",
+      manual: "يدوي",
+      auto: "تلقائي (ذكاء اصطناعي)",
+      direct_command: "أمر مباشر",
+      start_pump: "تشغيل المضخة",
+      stop_pump: "إيقاف المضخة",
+      ia_managing: "الذكاء الاصطناعي يدير الري حالياً.",
+      pump_active: "المضخة قيد التشغيل",
+      pump_stopped: "المضخة متوقفة",
+      auto_enabled: "الإدارة الذكية مفعلة",
+      manual_enabled: "الوضع اليدوي مفعل"
+    },
+    ml_assistants: {
+      crop_title: "توصية المحاصيل",
+      crop_desc: "بناءً على التحليل متعدد المتغيرات للمغذيات والمناخ.",
+      crop_btn: "تشغيل التنبؤ",
+      fert_title: "تحسين NPK",
+      fert_desc: "تعديل دقيق للأسمدة لزيادة الإنتاج.",
+      fert_btn: "حساب الاحتياجات",
+      result_ia: "نتيجة الذكاء الاصطناعي"
+    },
+    settings: {
+      title: "الإعدادات",
+      dark_mode: "الوضع الداكن",
+      language: "لغة الواجهة",
+      close: "إغلاق"
+    },
+    chatbot: {
+      greeting: "مرحباً! أنا AgriBot، خبيرك الزراعي. كيف يمكنني مساعدتك؟",
+      online: "متصل بالذكاء الاصطناعي • نشط",
+      placeholder: "اطرح سؤالك...",
+      error: "عذراً، حدث خطأ في الاتصال. حاول مرة أخرى؟"
+    },
+    crop_modal: {
+      title: "قص الورقة",
+      subtitle: "ساعد الذكاء الاصطناعي بتركيز الورقة المصابة.",
+      cancel: "إلغاء",
+      validate: "تأكيد وتحليل"
+    }
+  }
+};
+
 function App() {
+  // --- États persistants (localStorage) ---
+  const [darkMode, setDarkMode] = useState(() => {
+    return localStorage.getItem('agri_darkMode') === 'true';
+  });
+  const [language, setLanguage] = useState(() => {
+    return localStorage.getItem('agri_language') || 'fr';
+  });
+
+  const t = translations[language];
+
   const [sensorsData, setSensorsData] = useState({
     humidite: '--',
     temperature: '--',
@@ -34,7 +270,23 @@ function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStep, setAnalysisStep] = useState(0);
   const [analysisResult, setAnalysisResult] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
   const fileInputRef = useRef(null);
+
+  // Appliquer le mode sombre et la langue
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    localStorage.setItem('agri_darkMode', darkMode);
+  }, [darkMode]);
+
+  useEffect(() => {
+    localStorage.setItem('agri_language', language);
+    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
+  }, [language]);
 
   // États pour le recadrage (Crop)
   const [crop, setCrop] = useState();
@@ -336,6 +588,7 @@ function App() {
         }
       } catch (error) {
         console.error("Erreur capteurs: ", error);
+        // Fallback data
         setSensorsData({ humidite: 52, temperature: 24, ph: 6.5, N: 80, P: 40, K: 40, rainfall: 200 });
       }
     };
@@ -346,7 +599,85 @@ function App() {
   }, []);
 
   return (
-    <div className="flex h-screen bg-slate-50 text-slate-800 font-sans overflow-hidden">
+    <div className={`flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans overflow-hidden ${language === 'ar' ? 'font-arabic' : ''}`}>
+      {/* Settings Modal */}
+      <AnimatePresence>
+        {showSettings && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md"
+          >
+            <motion.div
+              initial={{ scale: 0.9, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              className="bg-white dark:bg-slate-900 w-full max-w-md rounded-[32px] p-8 shadow-2xl border border-slate-200 dark:border-slate-800"
+            >
+              <div className="flex items-center justify-between mb-8">
+                <h3 className="text-2xl font-black text-slate-900 dark:text-white flex items-center gap-3">
+                  <Settings className="text-emerald-500" />
+                  {t.settings.title}
+                </h3>
+                <button onClick={() => setShowSettings(false)} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors">
+                  <X size={24} className="text-slate-400" />
+                </button>
+              </div>
+
+              <div className="space-y-8">
+                {/* Dark Mode Toggle */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="bg-slate-100 dark:bg-slate-800 p-2 rounded-xl text-slate-600 dark:text-slate-300">
+                      {darkMode ? <Moon size={20} /> : <Sun size={20} />}
+                    </div>
+                    <span className="font-bold">{t.settings.dark_mode}</span>
+                  </div>
+                  <button
+                    onClick={() => setDarkMode(!darkMode)}
+                    className={`w-14 h-8 rounded-full p-1 transition-colors duration-300 flex items-center ${darkMode ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                  >
+                    <motion.div
+                      animate={{ x: darkMode ? 24 : 0 }}
+                      className="w-6 h-6 bg-white rounded-full shadow-md"
+                    />
+                  </button>
+                </div>
+
+                {/* Language Selector */}
+                <div className="space-y-4">
+                  <div className="flex items-center gap-3 text-slate-600 dark:text-slate-300">
+                    <Activity size={20} />
+                    <span className="font-bold">{t.settings.language}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'fr', label: 'Français' },
+                      { id: 'en', label: 'English' },
+                      { id: 'ar', label: 'العربية' }
+                    ].map((lang) => (
+                      <button
+                        key={lang.id}
+                        onClick={() => setLanguage(lang.id)}
+                        className={`py-2 rounded-xl text-xs font-black transition-all ${language === lang.id ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200'}`}
+                      >
+                        {lang.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setShowSettings(false)}
+                className="w-full mt-10 bg-slate-900 dark:bg-white dark:text-slate-900 text-white py-4 rounded-2xl font-black text-sm hover:opacity-90 transition-opacity"
+              >
+                {t.settings.close}
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {/* Mobile Menu Button */}
       <div className="md:hidden absolute top-4 left-4 z-50">
         <button
@@ -361,7 +692,7 @@ function App() {
       <aside className={`
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
         md:translate-x-0 transition-transform duration-300 ease-in-out
-        fixed md:static inset-y-0 left-0 z-40 w-72 bg-slate-900 text-white flex flex-col
+        fixed md:static inset-y-0 ${language === 'ar' ? 'right-0' : 'left-0'} z-40 w-72 bg-slate-900 text-white flex flex-col
         shadow-2xl border-r border-slate-800
       `}>
         <div className="p-8 text-center bg-slate-900">
@@ -379,10 +710,10 @@ function App() {
 
         <nav className="flex-1 px-4 py-8 space-y-2">
           {[
-            { id: 'dashboard', icon: Home, label: 'Tableau de bord', active: true },
-            { id: 'capteurs', icon: Activity, label: 'Moniteur Temps Réel' },
-            { id: 'analyses', icon: Cpu, label: 'Diagnostics IA' },
-            { id: 'iot', icon: Droplets, label: 'Contrôle IoT' }
+            { id: 'dashboard', icon: Home, label: t.sidebar.dashboard, active: true },
+            { id: 'capteurs', icon: Activity, label: t.sidebar.monitor },
+            { id: 'analyses', icon: Cpu, label: t.sidebar.diagnostics },
+            { id: 'iot', icon: Droplets, label: t.sidebar.iot }
           ].map((item) => (
             <a
               key={item.id}
@@ -397,10 +728,10 @@ function App() {
 
         <div className="p-6 mt-auto">
           <div className="bg-slate-800/50 rounded-2xl p-4 border border-slate-700/50">
-            <p className="text-xs text-slate-500 uppercase font-bold tracking-widest mb-2">Statut Système</p>
+            <p className="text-xs text-slate-500 uppercase font-bold tracking-widest mb-2">{t.sidebar.status}</p>
             <div className="flex items-center gap-2">
               <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-              <span className="text-sm font-medium text-slate-300">Serveur Flask Connecté</span>
+              <span className="text-sm font-medium text-slate-300">{t.sidebar.connected}</span>
             </div>
           </div>
           <p className="mt-6 text-[10px] text-slate-600 text-center uppercase tracking-widest font-bold">
@@ -411,16 +742,28 @@ function App() {
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col h-screen overflow-y-auto scroll-smooth">
-        <header className="bg-white/80 backdrop-blur-md sticky top-0 z-30 px-8 py-4 flex items-center justify-between border-b border-slate-200">
+        <header className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md sticky top-0 z-30 px-8 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 className="text-xl font-bold text-slate-900">Dashboard Intelligence Agricole</h2>
-            <p className="text-sm text-slate-500">Surveillance et diagnostics en temps réel</p>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">{t.dashboard_title}</h2>
+            <p className="text-sm text-slate-500">{t.dashboard_subtitle}</p>
           </div>
           <div className="flex items-center gap-3">
-            <button className="p-2 text-slate-400 hover:bg-slate-100 rounded-full transition-colors"><Settings size={20} /></button>
-            <div className="h-8 w-px bg-slate-200 mx-2"></div>
-            <div className="bg-emerald-50 px-4 py-2 rounded-full flex items-center gap-2 border border-emerald-100">
-              <span className="text-xs font-bold text-emerald-700 uppercase tracking-tighter">Live Monitor</span>
+            {/* Quick Dark Mode Toggle */}
+            <button
+              onClick={() => setDarkMode(!darkMode)}
+              className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
+            >
+              {darkMode ? <Sun size={20} className="text-amber-400" /> : <Moon size={20} />}
+            </button>
+            <button
+              onClick={() => setShowSettings(true)}
+              className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
+            >
+              <Settings size={20} />
+            </button>
+            <div className="h-8 w-px bg-slate-200 dark:bg-slate-800 mx-2"></div>
+            <div className="bg-emerald-50 dark:bg-emerald-900/30 px-4 py-2 rounded-full flex items-center gap-2 border border-emerald-100 dark:border-emerald-800">
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-tighter">{t.live_monitor}</span>
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
             </div>
           </div>
@@ -432,23 +775,25 @@ function App() {
           <div id="capteurs" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             <SensorCard
               icon={Droplets}
-              label="Humidité"
+              label={t.sensors.humidity}
               value={sensorsData.humidite}
               unit="%"
               color="blue"
               alert={sensorsData.humidite < 40 && sensorsData.humidite !== '--'}
+              t={t}
             />
             <SensorCard
               icon={Thermometer}
-              label="Température"
+              label={t.sensors.temperature}
               value={sensorsData.temperature}
               unit="°C"
               color="orange"
               alert={sensorsData.temperature > 35 && sensorsData.temperature !== '--'}
+              t={t}
             />
-            <SensorCard icon={FlaskConical} label="pH du Sol" value={sensorsData.ph} unit="" color="purple" />
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200 hover:shadow-xl transition-all duration-300">
-              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Nutriments NPK</p>
+            <SensorCard icon={FlaskConical} label={t.sensors.ph} value={sensorsData.ph} unit="" color="purple" t={t} />
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 hover:shadow-xl transition-all duration-300">
+              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.sensors.npk}</p>
               <div className="flex justify-between items-end h-16">
                 {[
                   { l: 'N', v: sensorsData.N, c: 'bg-indigo-500' },
@@ -473,11 +818,11 @@ function App() {
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 pt-4">
             {/* Chart Section */}
-            <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 lg:col-span-2">
+            <div className="bg-white dark:bg-slate-900 p-8 rounded-3xl shadow-sm border border-slate-200 dark:border-slate-800 lg:col-span-2">
               <div className="flex items-center justify-between mb-8">
-                <h3 className="text-lg font-bold text-slate-900">Activité du Sol</h3>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">{t.charts.soil_activity}</h3>
                 <div className="flex gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 px-3 py-1 rounded-lg border border-slate-100">7 derniers jours</span>
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-100 dark:border-slate-700">{t.charts.last_7_days}</span>
                 </div>
               </div>
               <div className="h-64 w-full">
@@ -521,9 +866,9 @@ function App() {
                   <Camera size={40} className="text-emerald-100" />
                 </motion.div>
 
-                <h3 className="text-2xl font-black mb-3 tracking-tight">Scanner de Santé IA</h3>
+                <h3 className="text-2xl font-black mb-3 tracking-tight">{t.ai_scanner.title}</h3>
                 <p className="text-emerald-100/70 text-sm mb-10 leading-relaxed max-w-[200px]">
-                  Analyse instantanée par vision artificielle pour détecter les pathologies végétales.
+                  {t.ai_scanner.subtitle}
                 </p>
 
                 <button
@@ -531,7 +876,7 @@ function App() {
                   className="w-full bg-white text-emerald-800 font-black px-8 py-4 rounded-2xl shadow-xl hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center gap-3"
                 >
                   <Camera size={20} />
-                  NOUVELLE ANALYSE
+                  {t.ai_scanner.button}
                 </button>
                 <input
                   type="file"
@@ -604,9 +949,9 @@ function App() {
                           className="h-full flex flex-col items-center justify-center p-8 text-center"
                         >
                           <AlertTriangle size={64} className="text-rose-500 mb-6" />
-                          <h3 className="text-2xl font-black text-slate-900 mb-4">Erreur d'Analyse</h3>
-                          <p className="text-slate-600 font-medium mb-6">{analysisResult.message}</p>
-                          <button onClick={() => setSelectedImage(null)} className="px-6 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl font-bold text-slate-700 transition-colors">Réessayer</button>
+                          <h3 className="text-2xl font-black text-slate-900 dark:text-white mb-4">{t.ai_scanner.error_title}</h3>
+                          <p className="text-slate-600 dark:text-slate-400 font-medium mb-6">{analysisResult.message}</p>
+                          <button onClick={() => setSelectedImage(null)} className="px-6 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl font-bold text-slate-700 dark:text-slate-200 transition-colors">{t.ai_scanner.retry}</button>
                         </motion.div>
                       ) : (
                       <motion.div
@@ -697,63 +1042,63 @@ function App() {
           </AnimatePresence>
 
           {/* IoT Control Section */}
-          <div id="iot" className="bg-white rounded-[40px] p-8 shadow-sm border border-slate-200">
+          <div id="iot" className="bg-white dark:bg-slate-900 rounded-[40px] p-8 shadow-sm border border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-3 mb-8">
-              <div className="bg-emerald-100 p-2 rounded-xl text-emerald-600"><Droplets size={24} /></div>
-              <h3 className="text-xl font-black text-slate-900 tracking-tight">Contrôle de l'Irrigation</h3>
+              <div className="bg-emerald-100 dark:bg-emerald-900/30 p-2 rounded-xl text-emerald-600 dark:text-emerald-400"><Droplets size={24} /></div>
+              <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{t.iot_control.title}</h3>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
               <div className="space-y-6">
                 <div>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Mode de Fonctionnement</p>
-                  <div className="flex bg-slate-100 p-1.5 rounded-2xl w-fit">
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.iot_control.mode}</p>
+                  <div className="flex bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-fit">
                     <button
                       onClick={() => togglePump('mode', 'manuel')}
-                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'manuel' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'manuel' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
                     >
-                      MANUEL
+                      {t.iot_control.manual}
                     </button>
                     <button
                       onClick={() => togglePump('mode', 'auto')}
-                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'auto' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'auto' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
                     >
-                      AUTOMATIQUE (IA)
+                      {t.iot_control.auto}
                     </button>
                   </div>
                 </div>
 
                 <div>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Commande Directe</p>
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.iot_control.direct_command}</p>
                   <button
                     disabled={pumpState.mode === 'auto'}
                     onClick={() => togglePump('isActive', !pumpState.isActive)}
                     className={`
                       w-full py-4 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-3 shadow-lg
-                      ${pumpState.mode === 'auto' ? 'bg-slate-50 text-slate-300 cursor-not-allowed shadow-none' : 
+                      ${pumpState.mode === 'auto' ? 'bg-slate-50 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed shadow-none' : 
                         pumpState.isActive ? 'bg-rose-500 text-white shadow-rose-200 hover:bg-rose-600' : 'bg-emerald-500 text-white shadow-emerald-200 hover:bg-emerald-600'}
                     `}
                   >
                     <Power size={20} />
-                    {pumpState.isActive ? "ARRÊTER LA POMPE" : "DÉMARRER LA POMPE"}
+                    {pumpState.isActive ? t.iot_control.stop_pump : t.iot_control.start_pump}
                   </button>
                   {pumpState.mode === 'auto' && (
-                    <p className="mt-3 text-[10px] font-bold text-emerald-600 uppercase flex items-center gap-2">
-                      <Info size={12} /> L'IA gère actuellement l'arrosage selon l'humidité du sol.
+                    <p className="mt-3 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase flex items-center gap-2">
+                      <Info size={12} /> {t.iot_control.ia_managing}
                     </p>
                   )}
                 </div>
               </div>
 
-              <div className="bg-slate-50 rounded-[32px] p-8 border border-slate-100 flex flex-col items-center justify-center text-center">
-                <div className={`w-24 h-24 rounded-full flex items-center justify-center mb-6 transition-all duration-500 ${pumpState.isActive ? 'bg-emerald-500 text-white shadow-2xl shadow-emerald-500/50 animate-pulse' : 'bg-slate-200 text-slate-400'}`}>
+              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-[32px] p-8 border border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center text-center">
+                <div className={`w-24 h-24 rounded-full flex items-center justify-center mb-6 transition-all duration-500 ${pumpState.isActive ? 'bg-emerald-500 text-white shadow-2xl shadow-emerald-500/50 animate-pulse' : 'bg-slate-200 dark:bg-slate-700 text-slate-400 dark:text-slate-500'}`}>
                   <Droplets size={48} />
                 </div>
-                <h4 className="text-lg font-black text-slate-800 mb-1">
-                  {pumpState.isActive ? "Pompe en cours d'utilisation" : "Pompe à l'arrêt"}
+                <h4 className="text-lg font-black text-slate-800 dark:text-white mb-1">
+                  {pumpState.isActive ? t.iot_control.pump_active : t.iot_control.pump_stopped}
                 </h4>
-                <p className="text-sm text-slate-500 font-medium">
-                  {pumpState.mode === 'auto' ? "Gestion intelligente activée" : "Mode manuel activé"}
+                <p className="text-sm text-slate-500 dark:text-slate-400 font-medium">
+                  {pumpState.mode === 'auto' ? t.iot_control.auto_enabled : t.iot_control.manual_enabled}
                 </p>
               </div>
             </div>
@@ -762,25 +1107,27 @@ function App() {
           {/* Machine Learning Assistants Section */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <AssistantCard
-              title="Recommandation de Culture"
-              description="Basé sur l'analyse multivariée (Random Forest) des nutriments et du climat."
+              title={t.ml_assistants.crop_title}
+              description={t.ml_assistants.crop_desc}
               icon={Activity}
               color="emerald"
               loading={isLoadingCrop}
               result={cropRecommendation}
               onAction={handleRecommendCrop}
-              actionLabel="Lancer la Prédiction"
+              actionLabel={t.ml_assistants.crop_btn}
+              t={t}
             />
             <AssistantCard
-              title="Optimisation NPK"
-              description="Ajustement précis de la fertilisation pour maximiser le rendement."
+              title={t.ml_assistants.fert_title}
+              description={t.ml_assistants.fert_desc}
               icon={FlaskConical}
               color="indigo"
               loading={isLoadingFertilizer}
               result={fertilizerRecommendation}
               onAction={handleRecommendFertilizer}
-              actionLabel="Calculer les Besoins"
+              actionLabel={t.ml_assistants.fert_btn}
               isList={true}
+              t={t}
             />
           </div>
 
@@ -851,7 +1198,7 @@ function App() {
               initial={{ opacity: 0, scale: 0.8, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.8, y: 20 }}
-              className="absolute bottom-20 right-0 w-80 md:w-96 bg-white rounded-[32px] shadow-2xl border border-slate-200 overflow-hidden flex flex-col h-[500px]"
+              className="absolute bottom-20 right-0 w-80 md:w-96 bg-white dark:bg-slate-900 rounded-[32px] shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col h-[500px]"
             >
               {/* Chat Header */}
               <div className="bg-emerald-600 p-6 text-white flex items-center justify-between">
@@ -861,7 +1208,7 @@ function App() {
                   </div>
                   <div>
                     <h4 className="font-black text-sm uppercase tracking-wider">AgriBot Expert</h4>
-                    <p className="text-[10px] text-emerald-100 font-bold">IA Connectée • En ligne</p>
+                    <p className="text-[10px] text-emerald-100 font-bold">{t.chatbot.online}</p>
                   </div>
                 </div>
                 <button onClick={() => setIsChatOpen(false)} className="hover:bg-white/20 p-2 rounded-full transition-colors">
@@ -870,7 +1217,7 @@ function App() {
               </div>
 
               {/* Chat Messages */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50">
+              <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50 dark:bg-slate-950">
                 {chatMessages.map((msg, i) => (
                   <motion.div
                     key={i}
@@ -880,7 +1227,7 @@ function App() {
                   >
                     <div className={`
                       max-w-[85%] p-4 rounded-2xl text-sm font-medium shadow-sm
-                      ${msg.role === 'user' ? 'bg-emerald-600 text-white rounded-tr-none' : 'bg-white text-slate-700 rounded-tl-none border border-slate-100'}
+                      ${msg.role === 'user' ? 'bg-emerald-600 text-white rounded-tr-none' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-tl-none border border-slate-100 dark:border-slate-700'}
                     `}>
                       {msg.text}
                     </div>
@@ -888,7 +1235,7 @@ function App() {
                 ))}
                 {isTyping && (
                   <div className="flex justify-start">
-                    <div className="bg-white p-4 rounded-2xl rounded-tl-none border border-slate-100 flex gap-1">
+                    <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl rounded-tl-none border border-slate-100 dark:border-slate-700 flex gap-1">
                       <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce"></div>
                       <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.2s]"></div>
                       <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.4s]"></div>
@@ -899,18 +1246,18 @@ function App() {
               </div>
 
               {/* Chat Input */}
-              <form onSubmit={handleSendMessage} className="p-4 bg-white border-t border-slate-100 flex gap-2">
+              <form onSubmit={handleSendMessage} className="p-4 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 flex gap-2">
                 <input
                   type="text"
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
-                  placeholder="Posez votre question..."
-                  className="flex-1 bg-slate-100 border-none rounded-xl px-4 py-3 text-sm font-medium focus:ring-2 focus:ring-emerald-500 transition-all outline-none"
+                  placeholder={t.chatbot.placeholder}
+                  className="flex-1 bg-slate-100 dark:bg-slate-800 border-none rounded-xl px-4 py-3 text-sm font-medium focus:ring-2 focus:ring-emerald-500 transition-all outline-none text-slate-900 dark:text-white"
                 />
                 <button
                   type="submit"
                   disabled={!inputMessage.trim()}
-                  className="bg-emerald-600 text-white p-3 rounded-xl hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-all shadow-lg shadow-emerald-600/20"
+                  className="bg-emerald-600 text-white p-3 rounded-xl hover:bg-emerald-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 transition-all shadow-lg shadow-emerald-600/20"
                 >
                   <Send size={20} />
                 </button>
@@ -936,18 +1283,18 @@ function App() {
 }
 
 // Sub-components for cleaner code
-function SensorCard({ icon: Icon, label, value, unit, color, alert }) {
+function SensorCard({ icon: Icon, label, value, unit, color, alert, t }) {
   const colors = {
-    blue: 'bg-blue-50 text-blue-600 border-blue-100',
-    orange: 'bg-orange-50 text-orange-600 border-orange-100',
-    purple: 'bg-purple-50 text-purple-600 border-purple-100',
-    emerald: 'bg-emerald-50 text-emerald-600 border-emerald-100'
+    blue: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border-blue-100 dark:border-blue-800',
+    orange: 'bg-orange-50 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400 border-orange-100 dark:border-orange-800',
+    purple: 'bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 border-purple-100 dark:border-purple-800',
+    emerald: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border-emerald-100 dark:border-emerald-800'
   };
 
   return (
     <motion.div
       whileHover={{ y: -5 }}
-      className={`bg-white rounded-3xl p-6 shadow-sm border transition-all duration-300 ${alert ? 'border-rose-300 bg-rose-50' : 'border-slate-200'}`}
+      className={`bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border transition-all duration-300 ${alert ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20' : 'border-slate-200 dark:border-slate-800'}`}
     >
       <div className="flex items-center gap-4">
         <div className={`p-4 rounded-2xl ${colors[color]} ${alert ? 'bg-rose-500 text-white animate-bounce' : ''}`}>
@@ -956,24 +1303,24 @@ function SensorCard({ icon: Icon, label, value, unit, color, alert }) {
         <div>
           <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{label}</p>
           <div className="flex items-baseline gap-1">
-            <span className="text-3xl font-black text-slate-900">{value}</span>
+            <span className="text-3xl font-black text-slate-900 dark:text-white">{value}</span>
             <span className="text-sm font-bold text-slate-400">{unit}</span>
           </div>
         </div>
       </div>
       {alert && (
-        <div className="mt-4 flex items-center gap-2 text-[10px] font-black text-rose-600 uppercase tracking-tighter">
-          <AlertTriangle size={14} /> Attention: Seuil Critique
+        <div className="mt-4 flex items-center gap-2 text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-tighter">
+          <AlertTriangle size={14} /> {t.sensors.alert}
         </div>
       )}
     </motion.div>
   );
 }
 
-function AssistantCard({ title, description, icon: Icon, color, loading, result, onAction, actionLabel, isList }) {
+function AssistantCard({ title, description, icon: Icon, color, loading, result, onAction, actionLabel, isList, t }) {
   const colorSchemes = {
-    emerald: { bg: 'bg-emerald-50', text: 'text-emerald-900', border: 'border-emerald-100', btn: 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200' },
-    indigo: { bg: 'bg-indigo-50', text: 'text-indigo-900', border: 'border-indigo-100', btn: 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200' }
+    emerald: { bg: 'bg-emerald-50 dark:bg-emerald-900/20', text: 'text-emerald-900 dark:text-emerald-100', border: 'border-emerald-100 dark:border-emerald-800', btn: 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200' },
+    indigo: { bg: 'bg-indigo-50 dark:bg-indigo-900/20', text: 'text-indigo-900 dark:text-indigo-100', border: 'border-indigo-100 dark:border-indigo-800', btn: 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200' }
   };
   const theme = colorSchemes[color];
 
@@ -984,20 +1331,20 @@ function AssistantCard({ title, description, icon: Icon, color, loading, result,
           <div className={`${theme.btn.split(' ')[0]} p-2 rounded-xl text-white`}><Icon size={20} /></div>
           <h4 className={`font-black text-lg ${theme.text}`}>{title}</h4>
         </div>
-        <p className="text-sm text-slate-600 mb-8 leading-relaxed font-medium">{description}</p>
+        <p className="text-sm text-slate-600 dark:text-slate-400 mb-8 leading-relaxed font-medium">{description}</p>
 
         <AnimatePresence>
           {result && (
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
-              className="bg-white p-6 rounded-2xl mb-8 border border-white shadow-xl shadow-slate-200/50"
+              className="bg-white dark:bg-slate-800 p-6 rounded-2xl mb-8 border border-white dark:border-slate-700 shadow-xl shadow-slate-200/50 dark:shadow-none"
             >
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 text-center">Résultat IA</p>
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 text-center">{t.ml_assistants.result_ia}</p>
               {isList ? (
                 <div className="space-y-2">
                   {result.map((r, i) => (
-                    <div key={i} className="text-xs font-bold text-slate-700 flex items-center gap-2">
+                    <div key={i} className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
                       <div className={`w-1.5 h-1.5 rounded-full ${theme.btn.split(' ')[0]}`}></div>
                       {r}
                     </div>
