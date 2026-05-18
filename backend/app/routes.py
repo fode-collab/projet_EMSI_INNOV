@@ -130,6 +130,13 @@ def donnees_capteur():
                 elif r['type'] == 'humidite_air':
                     LATEST_SENSORS_DATA['humidite_air'] = r['valeur']
 
+            # Mise à jour des nutriments et environnement (directement depuis la racine du JSON)
+            LATEST_SENSORS_DATA['N'] = data.get('N', LATEST_SENSORS_DATA['N'])
+            LATEST_SENSORS_DATA['P'] = data.get('P', LATEST_SENSORS_DATA['P'])
+            LATEST_SENSORS_DATA['K'] = data.get('K', LATEST_SENSORS_DATA['K'])
+            LATEST_SENSORS_DATA['ph'] = data.get('ph', LATEST_SENSORS_DATA['ph'])
+            LATEST_SENSORS_DATA['rainfall'] = data.get('rainfall', LATEST_SENSORS_DATA['rainfall'])
+
             db.session.commit()
             return jsonify({
                 'message': 'Données multi-capteurs enregistrées avec succès',
@@ -174,7 +181,8 @@ def donnees_capteur():
         db.session.rollback()
         return jsonify({'error': str(e)}), 500
 
-# Variables en mémoire pour la simulation et le contrôle en temps réel
+# État global de la pompe (par zones)
+PUMP_REQUESTS = set() # Ensemble des IDs de zones demandant l'irrigation
 PUMP_STATE = {
     'isActive': False,
     'mode': 'manuel'
@@ -193,11 +201,7 @@ LATEST_SENSORS_DATA = {
 
 @bp.route('/api/sensors', methods=['GET'])
 def get_sensors():
-    # On retourne les vraies données provenant de l'ESP32.
-    # Pour rendre le dashboard plus vivant, on simule de légères fluctuations sur la température 
-    # (car on n'a qu'un DHT11/capteur d'humidité dans notre setup actuel)
-    LATEST_SENSORS_DATA['temperature'] = round(LATEST_SENSORS_DATA['temperature'] + random.uniform(-0.2, 0.2), 1)
-    
+    # On retourne les vraies données provenant de l'ESP32 sans modification.
     return jsonify(LATEST_SENSORS_DATA)
 
 @bp.route('/api/pump', methods=['GET'])
@@ -206,29 +210,34 @@ def get_pump_state():
 
 @bp.route('/api/pump/toggle', methods=['POST'])
 def toggle_pump():
+    global PUMP_STATE
     data = request.get_json()
-    if not data:
-        return jsonify({'error': 'JSON vide'}), 400
-        
-    if 'isActive' in data:
-        if not isinstance(data['isActive'], bool):
-            return jsonify({'error': 'isActive doit être un booléen'}), 400
-        PUMP_STATE['isActive'] = data['isActive']
-        
-    if 'mode' in data:
-        if data['mode'] not in ['manuel', 'auto']:
-            return jsonify({'error': 'mode doit être manuel ou auto'}), 400
-        PUMP_STATE['mode'] = data['mode']
-        
-    action_str = "activée" if PUMP_STATE['isActive'] else "désactivée"
+    
+    zone_id = data.get('zone_id', 'default')
+    is_active = data.get('isActive', False)
+    mode = data.get('mode', 'manuel')
+    
+    # Gestion du registre des demandes par zone
+    if is_active:
+        PUMP_REQUESTS.add(zone_id)
+    else:
+        if zone_id in PUMP_REQUESTS:
+            PUMP_REQUESTS.remove(zone_id)
+            
+    # La pompe physique est ACTIVE si au moins une zone la demande
+    PUMP_STATE['isActive'] = len(PUMP_REQUESTS) > 0
+    PUMP_STATE['mode'] = mode
+    
     return jsonify({
-        'message': f"Pompe {action_str} en mode {PUMP_STATE['mode']}", 
-        'state': PUMP_STATE
+        'status': 'success',
+        'state': PUMP_STATE,
+        'active_zones': list(PUMP_REQUESTS)
     }), 200
 
 # --- NOUVELLES ROUTES ML ---
 
 @bp.route('/api/recommend/crop', methods=['POST'])
+@bp.route('/api/recommendation/crop', methods=['POST'])
 def recommend_crop():
     data = request.get_json()
     if not data:
@@ -251,22 +260,35 @@ def recommend_crop():
         result = recommander_culture(N, P, K, temp, hum, ph, rain)
         if 'error' in result:
             return jsonify(result), 500
-        return jsonify(result), 200
+            
+        # Compatibilité : on renvoie 'prediction' car le frontend l'attend
+        return jsonify({
+            **result,
+            'prediction': result.get('culture_recommandee'),
+            'confidence': result.get('confiance')
+        }), 200
     except ValueError:
         return jsonify({'error': 'Toutes les valeurs doivent être numériques'}), 400
 
 @bp.route('/api/recommend/fertilizer', methods=['POST'])
+@bp.route('/api/recommendation/fertilizer', methods=['POST'])
 def recommend_fertilizer():
     data = request.get_json()
     if not data:
         return jsonify({'error': 'JSON vide'}), 400
         
-    required_fields = ['culture', 'N', 'P', 'K']
-    if not all(field in data for field in required_fields):
-        return jsonify({'error': f'Les champs suivants sont requis : {required_fields}'}), 400
+    # On vérifie la présence de culture ou crop_type, et des nutriments
+    has_crop = 'culture' in data or 'crop_type' in data
+    required_nutrients = ['N', 'P', 'K']
+    if not (has_crop and all(field in data for field in required_nutrients)):
+        return jsonify({'error': 'Les champs N, P, K et culture (ou crop_type) sont requis'}), 400
         
     try:
-        culture = str(data['culture'])
+        # Compatibilité : 'culture' ou 'crop_type' (envoyé par le frontend)
+        culture = data.get('culture') or data.get('crop_type')
+        if not culture:
+             return jsonify({'error': 'Le champ culture ou crop_type est requis'}), 400
+             
         N = float(data['N'])
         P = float(data['P'])
         K = float(data['K'])

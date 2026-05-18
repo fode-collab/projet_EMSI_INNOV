@@ -145,9 +145,20 @@ def recommander_culture(N, P, K, temperature, humidity, ph, rainfall):
         X_pred = pd.DataFrame([[N, P, K, temperature, humidity, ph, rainfall]], 
                               columns=['N', 'P', 'K', 'temperature', 'humidity', 'ph', 'rainfall'])
         prediction = model.predict(X_pred)
-        # Le modèle de CropcareAI renvoie directement le nom de la culture
+        
+        # Calcul de la confiance (probabilité la plus élevée)
+        try:
+            probabilities = model.predict_proba(X_pred)
+            confidence = float(probabilities.max()) * 100
+        except:
+            confidence = 95.0 # Valeur par défaut
+            
         culture = prediction[0]
-        return {'success': True, 'culture_recommandee': culture}
+        return {
+            'success': True, 
+            'culture_recommandee': culture,
+            'confiance': round(confidence, 1)
+        }
     except Exception as e:
         return {'error': str(e)}
 

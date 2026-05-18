@@ -295,13 +295,21 @@ function App() {
   const [completedCrop, setCompletedCrop] = useState(null);
   const imgRef = useRef(null);
   const [showCropModal, setShowCropModal] = useState(false);
+  const [showAddZoneModal, setShowAddZoneModal] = useState(false);
   const [imageToCrop, setImageToCrop] = useState(null);
+  const [newZoneForm, setNewZoneForm] = useState({
+    name: '',
+    area: '',
+    soilType: 'Argilo-limoneux',
+    activeCrop: ''
+  });
 
   // Nouveaux états pour le ML
-  const [cropRecommendation, setCropRecommendation] = useState(null);
+  const [cropRecommendation, setCropRecommendation] = useState('');
   const [isLoadingCrop, setIsLoadingCrop] = useState(false);
   const [fertilizerRecommendation, setFertilizerRecommendation] = useState(null);
   const [isLoadingFertilizer, setIsLoadingFertilizer] = useState(false);
+  const [mlConfidence, setMlConfidence] = useState(null);
   
   const [analysisHistory, setAnalysisHistory] = useState(() => {
     const saved = localStorage.getItem('agri_analysis_history');
@@ -312,14 +320,26 @@ function App() {
   const [zones, setZones] = useState(() => {
     const saved = localStorage.getItem('agri_zones');
     if (saved) return JSON.parse(saved);
-    return [{
-      id: 'default',
-      name: 'Ferme Principale',
-      area: '12 ha',
-      soilType: 'Argilo-limoneux',
-      activeCrop: 'Blé',
-      sensorsData: { humidite: 45, temperature: 24, ph: 6.8, N: 40, P: 30, K: 50, rainfall: 12 }
-    }];
+    return [
+      {
+        id: 'default',
+        name: 'Ferme Principale (Kit Physique)',
+        area: '12 ha',
+        soilType: 'Argilo-limoneux',
+        activeCrop: 'Maïs',
+        sensorsData: { humidite: 45, temperature: 24, ph: 6.8, N: 40, P: 30, K: 50, rainfall: 12 },
+        pumpState: { isActive: false, mode: 'manuel' }
+      },
+      {
+        id: 'zone-2',
+        name: 'Parcelle Nord (Simulée)',
+        area: '8 ha',
+        soilType: 'Sableux',
+        activeCrop: 'Riz',
+        sensorsData: { humidite: 70, temperature: 28, ph: 6.2, N: 100, P: 50, K: 40, rainfall: 200 },
+        pumpState: { isActive: false, mode: 'manuel' }
+      }
+    ];
   });
   const [activeZoneId, setActiveZoneId] = useState(() => {
     const saved = localStorage.getItem('agri_active_zone_id');
@@ -408,14 +428,22 @@ function App() {
   ];
 
   const togglePump = async (key, value) => {
+    const newState = { ...pumpState, [key]: value };
+    
+    // 1. Mise à jour de l'état visuel LOCAL de la zone actuelle
+    setPumpState(newState);
+    setZones(prev => prev.map(z => 
+      z.id === activeZoneId ? { ...z, pumpState: newState } : z
+    ));
+
+    // 2. Envoi de la requête au serveur avec l'ID de la zone
     try {
-      const newState = { ...pumpState, [key]: value };
-      const response = await axios.post('http://127.0.0.1:5000/api/pump/toggle', newState);
-      if (response.data) {
-        setPumpState(response.data.state);
-      }
+      await axios.post('http://127.0.0.1:5000/api/pump/toggle', {
+        ...newState,
+        zone_id: activeZoneId
+      });
     } catch (error) {
-      console.error("Erreur lors du contrôle de la pompe :", error);
+      console.error("Erreur synchro pompe:", error);
     }
   };
 
@@ -594,55 +622,83 @@ function App() {
     
     const textToShare = `🌾 Diagnostic AgriNature 🌾\n\n` +
       `🌱 Plante : ${analysisResult.plante}\n` +
-      `🩺 Statut : ${analysisResult.is_healthy ? 'Saine ✅' : 'Malade ⚠️'}\n` +
-      `${!analysisResult.is_healthy ? `🦠 Maladie : ${analysisResult.maladie}\n` : ''}` +
-      `🤖 Confiance IA : ${analysisResult.score_confiance}%\n\n` +
-      `📝 Description :\n${analysisResult.description}\n\n` +
-      `💊 Solutions :\n${analysisResult.solutions ? analysisResult.solutions.map(s => `• ${s}`).join('\n') : 'Aucune'}`;
-    
+      `✅ Statut : ${analysisResult.is_healthy ? 'Saine' : 'Malade'}\n` +
+      (!analysisResult.is_healthy ? `⚠️ Maladie : ${analysisResult.maladie}\n` : '') +
+      `🔍 Confiance : ${analysisResult.score_confiance}%\n\n` +
+      `💡 Conseil : ${analysisResult.description.substring(0, 100)}...`;
+
     if (navigator.share) {
       try {
         await navigator.share({
-          title: 'Rapport de Diagnostic AgriNature',
+          title: 'Rapport Santé AgriNature',
           text: textToShare,
+          url: window.location.href,
         });
       } catch (err) {
-        console.log('Partage annulé ou erreur:', err);
+        console.error('Erreur partage:', err);
       }
     } else {
-      // Fallback for browsers that don't support Web Share API
-      navigator.clipboard.writeText(textToShare);
-      alert('Rapport complet copié dans le presse-papiers ! Vous pouvez maintenant le coller (Ctrl+V) où vous le souhaitez.');
+      alert("Partage : \n\n" + textToShare);
     }
   };
 
-  const handleRecommendCrop = async () => {
+  const handleGetCropRecommendation = async () => {
     setIsLoadingCrop(true);
+    setCropRecommendation('');
+    setMlConfidence(null);
     try {
+      // Tentative sur les deux routes possibles pour être sûr
       const response = await axios.post('http://127.0.0.1:5000/api/recommend/crop', {
-        N: sensorsData.N !== '--' ? sensorsData.N : 90,
-        P: sensorsData.P !== '--' ? sensorsData.P : 42,
-        K: sensorsData.K !== '--' ? sensorsData.K : 43,
+        N: sensorsData.N !== '--' ? sensorsData.N : 80,
+        P: sensorsData.P !== '--' ? sensorsData.P : 45,
+        K: sensorsData.K !== '--' ? sensorsData.K : 45,
         temperature: sensorsData.temperature !== '--' ? sensorsData.temperature : 25,
-        humidity: sensorsData.humidite !== '--' ? sensorsData.humidite : 80,
+        humidity: sensorsData.humidite !== '--' ? sensorsData.humidite : 55,
         ph: sensorsData.ph !== '--' ? sensorsData.ph : 6.5,
-        rainfall: sensorsData.rainfall !== '--' ? sensorsData.rainfall : 200
+        rainfall: sensorsData.rainfall !== '--' ? sensorsData.rainfall : 100
       });
-      setCropRecommendation(response.data.culture_recommandee);
+      
+      if (response.data) {
+        // FORCE L'EXTRACTION DE LA CHAÎNE DE CARACTÈRES
+        let finalCrop = "";
+        let finalConf = 0;
+
+        if (typeof response.data === 'string') {
+          finalCrop = response.data;
+        } else {
+          finalCrop = response.data.prediction || response.data.culture_recommandee || "Inconnu";
+          finalConf = response.data.confidence || response.data.confiance || 0;
+        }
+
+        // Si par malheur c'est encore un objet, on le transforme en texte
+        if (typeof finalCrop === 'object') {
+           finalCrop = finalCrop.prediction || "Plante Détectée";
+        }
+
+        setCropRecommendation(String(finalCrop));
+        setMlConfidence(finalConf);
+      }
     } catch (error) {
-      console.error("Erreur de recommandation de culture:", error);
+      console.error("Erreur de recommandation culture:", error);
+      setCropRecommendation("Erreur Serveur");
     } finally {
       setIsLoadingCrop(false);
     }
   };
 
-  const handleRecommendFertilizer = async () => {
+  const handleGetFertilizerRecommendation = async () => {
     setIsLoadingFertilizer(true);
+    // On utilise la culture recommandée par l'IA en priorité
+    const targetCrop = cropRecommendation || activeZone.activeCrop;
+    
     try {
-      const response = await axios.post('http://127.0.0.1:5000/api/recommend/fertilizer', {
-        culture: cropRecommendation || 'rice',
-        N: sensorsData.N !== '--' ? sensorsData.N : 90,
-        P: sensorsData.P !== '--' ? sensorsData.P : 42,
+      const response = await axios.post('http://127.0.0.1:5000/api/recommendation/fertilizer', {
+        temperature: typeof sensorsData.temperature === 'number' ? sensorsData.temperature : 25,
+        humidity: typeof sensorsData.humidite === 'number' ? sensorsData.humidite : 55,
+        soil_type: activeZone.soilType,
+        crop_type: targetCrop,
+        N: sensorsData.N !== '--' ? sensorsData.N : 45,
+        P: sensorsData.P !== '--' ? sensorsData.P : 43,
         K: sensorsData.K !== '--' ? sensorsData.K : 43
       });
       setFertilizerRecommendation(response.data.recommandations);
@@ -698,7 +754,11 @@ function App() {
   useEffect(() => {
     if (activeZone) {
       setSensorsData(activeZone.sensorsData);
-      // On ne réinitialise pas pumpState ici car la pompe est globale (un seul kit)
+      
+      // On affiche l'état local du bouton pour cette zone
+      if (activeZone.pumpState) {
+        setPumpState(activeZone.pumpState);
+      }
     }
   }, [activeZoneId]);
 
@@ -710,8 +770,8 @@ function App() {
           if (z.id === 'default') return z;
           const currentData = z.sensorsData || { humidite: 50, temperature: 25, ph: 6.5, N: 50, P: 40, K: 40 };
           
-          // Utilisation du Ref pour avoir l'état RÉEL de la pompe dans l'intervalle
-          const isPumpOn = pumpStateRef.current.isActive;
+          // Utilisation de la pompe spécifique à CETTE zone pour la simulation
+          const isPumpOn = z.pumpState?.isActive || false;
           const humChange = isPumpOn ? (8 + Math.random() * 4) : (-3 - Math.random() * 2);
           
           return {
@@ -719,11 +779,12 @@ function App() {
             sensorsData: {
               ...currentData,
               humidite: Math.max(5, Math.min(95, (currentData.humidite || 50) + humChange)),
-              temperature: Math.max(15, Math.min(40, (currentData.temperature || 25) + (Math.random() * 2 - 1))),
-              ph: Math.max(5.5, Math.min(8.5, (currentData.ph || 6.5) + (Math.random() * 0.1 - 0.05))),
-              N: Math.max(10, (currentData.N || 50) + Math.floor(Math.random() * 4 - 2)),
-              P: Math.max(10, (currentData.P || 40) + Math.floor(Math.random() * 4 - 2)),
-              K: Math.max(10, (currentData.K || 40) + Math.floor(Math.random() * 4 - 2)),
+              // Variations plus visibles pour la démo
+              temperature: Math.max(15, Math.min(40, (currentData.temperature || 25) + (Math.random() * 4 - 2))),
+              ph: Math.max(5.5, Math.min(8.5, (currentData.ph || 6.5) + (Math.random() * 0.4 - 0.2))),
+              N: Math.max(10, (currentData.N || 50) + Math.floor(Math.random() * 10 - 5)),
+              P: Math.max(10, (currentData.P || 40) + Math.floor(Math.random() * 10 - 5)),
+              K: Math.max(10, (currentData.K || 40) + Math.floor(Math.random() * 10 - 5)),
             }
           };
         });
@@ -764,15 +825,9 @@ function App() {
           ));
         }
       } catch (error) {
-<<<<<<< HEAD
-        console.error("Erreur capteurs: ", error);
-        // Fallback data
-        setSensorsData({ humidite: 52, temperature: 24, ph: 6.5, N: 80, P: 40, K: 40, rainfall: 200 });
-=======
         if (activeZoneId === 'default') {
           setSensorsData(prev => ({ ...prev, humidite: 45 }));
         }
->>>>>>> 7ad671e (Mise à jour AgriNature : Gestion Multi-Zones et Optimisation IoT)
       }
     };
 
@@ -786,17 +841,33 @@ function App() {
     if (pumpState.mode === 'auto') {
       const humidity = parseFloat(sensorsData.humidite);
       if (!isNaN(humidity)) {
-        // SEUILS DE TEST : On allume si < 48%, on arrête si > 55%
-        if (humidity < 48 && !pumpState.isActive) {
-          console.log("Auto-Irrigation: Démarrage (Humidité < 48%)");
+        // --- INTELLIGENCE AGRONOMIQUE : Seuils adaptés à la culture ---
+        const cropThresholds = {
+          'rice': { min: 65, max: 80 },
+          'riz': { min: 65, max: 80 },
+          'maize': { min: 45, max: 60 },
+          'maïs': { min: 45, max: 60 },
+          'coffee': { min: 55, max: 75 },
+          'café': { min: 55, max: 75 },
+          'cotton': { min: 40, max: 55 },
+          'coton': { min: 40, max: 55 },
+          'wheat': { min: 42, max: 58 },
+          'blé': { min: 42, max: 58 }
+        };
+
+        const activeCropKey = (activeZone.activeCrop || '').toLowerCase();
+        const thresholds = cropThresholds[activeCropKey] || { min: 48, max: 55 }; // Par défaut
+
+        if (humidity < thresholds.min && !pumpState.isActive) {
+          console.log(`IA: Démarrage pour ${activeCropKey} (Humidité ${humidity}% < ${thresholds.min}%)`);
           togglePump('isActive', true);
-        } else if (humidity > 55 && pumpState.isActive) {
-          console.log("Auto-Irrigation: Arrêt (Humidité > 55%)");
+        } else if (humidity > thresholds.max && pumpState.isActive) {
+          console.log(`IA: Arrêt pour ${activeCropKey} (Humidité ${humidity}% > ${thresholds.max}%)`);
           togglePump('isActive', false);
         }
       }
     }
-  }, [sensorsData.humidite, pumpState.mode, pumpState.isActive]);
+  }, [sensorsData.humidite, pumpState.mode, pumpState.isActive, activeZoneId, activeZone.activeCrop]);
 
   return (
     <div className={`flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans overflow-hidden ${language === 'ar' ? 'font-arabic' : ''}`}>
@@ -846,22 +917,20 @@ function App() {
 
                 {/* Language Selector */}
                 <div className="space-y-4">
-                  <div className="flex items-center gap-3 text-slate-600 dark:text-slate-300">
-                    <Activity size={20} />
+                  <div className="flex items-center gap-3">
+                    <div className="bg-slate-100 dark:bg-slate-800 p-2 rounded-xl text-slate-600 dark:text-slate-300">
+                      <MessageCircle size={20} />
+                    </div>
                     <span className="font-bold">{t.settings.language}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { id: 'fr', label: 'Français' },
-                      { id: 'en', label: 'English' },
-                      { id: 'ar', label: 'العربية' }
-                    ].map((lang) => (
+                    {['fr', 'en', 'ar'].map((lang) => (
                       <button
-                        key={lang.id}
-                        onClick={() => setLanguage(lang.id)}
-                        className={`py-2 rounded-xl text-xs font-black transition-all ${language === lang.id ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200'}`}
+                        key={lang}
+                        onClick={() => setLanguage(lang)}
+                        className={`py-2 rounded-xl font-bold border-2 transition-all ${language === lang ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-100 dark:border-slate-800 hover:border-emerald-200'}`}
                       >
-                        {lang.label}
+                        {lang.toUpperCase()}
                       </button>
                     ))}
                   </div>
@@ -870,7 +939,7 @@ function App() {
 
               <button
                 onClick={() => setShowSettings(false)}
-                className="w-full mt-10 bg-slate-900 dark:bg-white dark:text-slate-900 text-white py-4 rounded-2xl font-black text-sm hover:opacity-90 transition-opacity"
+                className="w-full mt-10 bg-slate-900 dark:bg-white text-white dark:text-slate-900 py-4 rounded-2xl font-black transition-transform active:scale-95"
               >
                 {t.settings.close}
               </button>
@@ -878,31 +947,25 @@ function App() {
           </motion.div>
         )}
       </AnimatePresence>
-      {/* Mobile Menu Button */}
-      <div className="md:hidden absolute top-4 left-4 z-50">
-        <button
-          onClick={() => setSidebarOpen(!sidebarOpen)}
-          className="p-2 bg-emerald-600 text-white rounded-xl shadow-lg"
-        >
-          <Menu size={24} />
-        </button>
-      </div>
+
+      {/* Sidebar Mobile Toggle */}
+      <button 
+        onClick={() => setSidebarOpen(!sidebarOpen)}
+        className="lg:hidden fixed bottom-6 right-6 z-50 bg-emerald-600 text-white p-4 rounded-full shadow-2xl"
+      >
+        {sidebarOpen ? <X size={24} /> : <Menu size={24} />}
+      </button>
 
       {/* Sidebar */}
-      <aside className={`
-        ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
-        md:translate-x-0 transition-transform duration-300 ease-in-out
-        fixed md:static inset-y-0 ${language === 'ar' ? 'right-0' : 'left-0'} z-40 w-72 bg-slate-900 text-white flex flex-col
-        shadow-2xl border-r border-slate-800
-      `}>
-        <div className="p-8 text-center bg-slate-900">
-          <motion.h1
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="text-2xl font-black tracking-tighter flex items-center justify-center gap-2"
+      <aside className={`fixed inset-y-0 left-0 z-40 w-72 bg-slate-900 text-white transform transition-transform duration-300 ease-in-out lg:relative lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'} ${language === 'ar' ? 'lg:border-l lg:border-slate-800' : 'lg:border-r lg:border-slate-800'}`}>
+        <div className="p-8">
+          <motion.h1 
+            initial={{ opacity: 0, x: -20 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="text-2xl font-black tracking-tighter flex items-center gap-3"
           >
-            <div className="bg-emerald-500 p-2 rounded-lg shadow-lg shadow-emerald-500/20">
-              <Droplets size={24} className="text-white" />
+            <div className="bg-emerald-500 p-2 rounded-xl shadow-lg shadow-emerald-500/20">
+              <Cpu size={24} className="text-white" />
             </div>
             <span>AGRI<span className="text-emerald-400">NATURE</span></span>
           </motion.h1>
@@ -910,20 +973,13 @@ function App() {
 
         <nav className="flex-1 px-4 py-8 space-y-2">
           {[
-<<<<<<< HEAD
-            { id: 'dashboard', icon: Home, label: t.sidebar.dashboard, active: true },
+            { id: 'dashboard', icon: Home, label: t.sidebar.dashboard },
+            { id: 'zones', icon: MapPin, label: (language === 'ar' ? 'إدارة المناطق' : 'Gestion des Zones') },
+            { id: 'history', icon: Activity, label: (language === 'ar' ? 'سجل التحليلات' : 'Historique Analyses') },
+            { id: 'chat', icon: MessageCircle, label: (language === 'ar' ? 'خبير AgriBot' : 'AgriBot Expert') },
             { id: 'capteurs', icon: Activity, label: t.sidebar.monitor },
             { id: 'analyses', icon: Cpu, label: t.sidebar.diagnostics },
             { id: 'iot', icon: Droplets, label: t.sidebar.iot }
-=======
-            { id: 'dashboard', icon: Home, label: 'Tableau de bord' },
-            { id: 'zones', icon: MapPin, label: 'Gestion des Zones' },
-            { id: 'history', icon: Activity, label: 'Historique Analyses' },
-            { id: 'chat', icon: MessageCircle, label: 'AgriBot Expert' },
-            { id: 'capteurs', icon: Activity, label: 'Moniteur Temps Réel' },
-            { id: 'analyses', icon: Cpu, label: 'Diagnostics IA' },
-            { id: 'iot', icon: Droplets, label: 'Contrôle IoT' }
->>>>>>> 7ad671e (Mise à jour AgriNature : Gestion Multi-Zones et Optimisation IoT)
           ].map((item) => (
             <button
               key={item.id}
@@ -1017,1308 +1073,696 @@ function App() {
           </div>
         </header>
 
-<<<<<<< HEAD
         <div className="p-8 space-y-8">
-
-          {/* Sensors Grid */}
-          <div id="capteurs" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            <SensorCard
-              icon={Droplets}
-              label={t.sensors.humidity}
-              value={sensorsData.humidite}
-              unit="%"
-              color="blue"
-              alert={sensorsData.humidite < 40 && sensorsData.humidite !== '--'}
-              t={t}
-            />
-            <SensorCard
-              icon={Thermometer}
-              label={t.sensors.temperature}
-              value={sensorsData.temperature}
-              unit="°C"
-              color="orange"
-              alert={sensorsData.temperature > 35 && sensorsData.temperature !== '--'}
-              t={t}
-            />
-            <SensorCard icon={FlaskConical} label={t.sensors.ph} value={sensorsData.ph} unit="" color="purple" t={t} />
-            <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border border-slate-200 dark:border-slate-800 hover:shadow-xl transition-all duration-300">
-              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.sensors.npk}</p>
-              <div className="flex justify-between items-end h-16">
-                {[
-                  { l: 'N', v: sensorsData.N, c: 'bg-indigo-500' },
-                  { l: 'P', v: sensorsData.P, c: 'bg-emerald-500' },
-                  { l: 'K', v: sensorsData.K, c: 'bg-amber-500' }
-                ].map((n, i) => (
-                  <div key={i} className="flex flex-col items-center gap-2 w-full">
-                    <div className="text-[10px] font-bold text-slate-400">{n.l}</div>
-                    <div className="w-8 bg-slate-100 rounded-full relative overflow-hidden" style={{ height: '40px' }}>
-                      <motion.div
-                        initial={{ height: 0 }}
-                        animate={{ height: `${Math.min(100, (n.v / 150) * 100)}%` }}
-                        className={`absolute bottom-0 left-0 right-0 ${n.c}`}
-                      />
-                    </div>
-                    <div className="text-xs font-black text-slate-700">{n.v}</div>
+          {activeView === 'dashboard' ? (
+            <>
+              {/* Active Zone Info Card */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div className="bg-emerald-900 dark:bg-emerald-950 text-white rounded-3xl p-6 shadow-xl flex flex-col justify-between border border-emerald-800">
+                  <div className="flex items-center gap-3 mb-4">
+                    <div className="bg-white/10 p-2 rounded-xl"><MapPin size={20} /></div>
+                    <span className="text-[10px] font-black uppercase tracking-widest opacity-60">{language === 'ar' ? 'المنطقة النشطة' : 'Zone Active'}</span>
                   </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 pt-4">
-            {/* Chart Section */}
-            <div className="bg-white dark:bg-slate-900 p-8 rounded-3xl shadow-sm border border-slate-200 dark:border-slate-800 lg:col-span-2">
-              <div className="flex items-center justify-between mb-8">
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white">{t.charts.soil_activity}</h3>
-                <div className="flex gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-100 dark:border-slate-700">{t.charts.last_7_days}</span>
+                  <div>
+                    <h3 className="text-xl font-black truncate">{activeZone.name}</h3>
+                    <p className="text-[10px] font-bold text-emerald-400 mt-1">{activeZone.area} • {activeZone.soilType}</p>
+                  </div>
                 </div>
-              </div>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={chartData}>
-                    <defs>
-                      <linearGradient id="lineGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.1} />
-                        <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} dy={10} />
-                    <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} />
-                    <Tooltip
-                      contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', padding: '12px' }}
-                      itemStyle={{ fontWeight: 'bold' }}
-                    />
-                    <Line type="monotone" dataKey="humidite" stroke="#10b981" strokeWidth={4} dot={{ r: 4, fill: '#10b981', strokeWidth: 2, stroke: '#fff' }} activeDot={{ r: 6, strokeWidth: 0 }} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            {/* AI Image Analysis Zone */}
-            <div id="analyses" className="relative group rounded-3xl overflow-hidden shadow-2xl transition-all duration-500 hover:scale-[1.02]">
-              <div className="absolute inset-0 bg-slate-900">
-                <img
-                  src="https://images.unsplash.com/photo-1523348837708-15d4a09cfac2?ixlib=rb-1.2.1&auto=format&fit=crop&w=800&q=80"
-                  alt="Agriculture Background"
-                  className="w-full h-full object-cover opacity-30 mix-blend-overlay"
+                <NPKCard n={sensorsData.N} p={sensorsData.P} k={sensorsData.K} t={t} />
+                <SensorCard
+                  icon={Droplets}
+                  label={t.sensors.humidity}
+                  value={sensorsData.humidite}
+                  unit="%"
+                  color="blue"
+                  alert={sensorsData.humidite < 40 && sensorsData.humidite !== '--'}
+                  t={t}
                 />
-                <div className="absolute inset-0 bg-gradient-to-br from-emerald-600/90 to-slate-900/95"></div>
-              </div>
-
-              <div className="relative z-10 h-full p-8 flex flex-col items-center justify-center text-center text-white">
-                <motion.div
-                  whileHover={{ scale: 1.1, rotate: 5 }}
-                  className="w-20 h-20 bg-white/10 backdrop-blur-xl rounded-2xl flex items-center justify-center mb-6 border border-white/20 shadow-2xl"
-                >
-                  <Camera size={40} className="text-emerald-100" />
-                </motion.div>
-
-                <h3 className="text-2xl font-black mb-3 tracking-tight">{t.ai_scanner.title}</h3>
-                <p className="text-emerald-100/70 text-sm mb-10 leading-relaxed max-w-[200px]">
-                  {t.ai_scanner.subtitle}
-                </p>
-
-                <button
-                  onClick={() => fileInputRef.current.click()}
-                  className="w-full bg-white text-emerald-800 font-black px-8 py-4 rounded-2xl shadow-xl hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center gap-3"
-                >
-                  <Camera size={20} />
-                  {t.ai_scanner.button}
-                </button>
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileUpload}
-                  className="hidden"
-                  accept="image/*"
+                <SensorCard
+                  icon={Thermometer}
+                  label={t.sensors.temperature}
+                  value={sensorsData.temperature}
+                  unit="°C"
+                  color="orange"
+                  alert={sensorsData.temperature > 35 && sensorsData.temperature !== '--'}
+                  t={t}
                 />
+                <SensorCard icon={FlaskConical} label={t.sensors.ph} value={sensorsData.ph} unit="" color="purple" t={t} />
               </div>
-            </div>
-          </div>
 
-          {/* Analysis Results Display */}
-          <AnimatePresence mode="wait">
-            {selectedImage && (
-              <motion.div
-                initial={{ opacity: 0, y: 40 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.9 }}
-                className="bg-white rounded-[40px] p-10 shadow-2xl border border-slate-200 relative overflow-hidden"
-              >
-                <div className="flex flex-col lg:flex-row gap-12">
-                  {/* Image Preview with Scanning Animation */}
-                  <div className="w-full lg:w-[400px] relative">
-                    <div className="rounded-[32px] overflow-hidden border-8 border-slate-100 shadow-inner h-[400px] bg-slate-50 relative group">
-                      <img src={selectedImage} alt="Analyse" className="w-full h-full object-cover" />
-
-                      {isAnalyzing && (
-                        <>
-                          <motion.div
-                            initial={{ top: '0%' }}
-                            animate={{ top: '100%' }}
-                            transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-                            className="absolute left-0 right-0 h-1 bg-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.8)] z-20"
-                          />
-                          <div className="absolute inset-0 bg-emerald-500/10 backdrop-blur-[2px] z-10 animate-pulse"></div>
-                        </>
-                      )}
-=======
-        {activeView === 'dashboard' ? (
-          <div className="p-8 space-y-8">
-            {/* ... Sensors Grid, Chart, Scanner, ML Assistants ... */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-              <div className="bg-emerald-900 text-white rounded-3xl p-6 shadow-xl flex flex-col justify-between border border-emerald-800">
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="bg-white/10 p-2 rounded-xl"><MapPin size={20} /></div>
-                  <span className="text-[10px] font-black uppercase tracking-widest opacity-60">Zone Active</span>
-                </div>
-                <div>
-                  <h3 className="text-xl font-black truncate">{activeZone.name}</h3>
-                  <p className="text-[10px] font-bold text-emerald-400 mt-1">{activeZone.area} • {activeZone.soilType}</p>
-                </div>
-              </div>
-              <SensorCard
-                icon={Droplets}
-                label="Humidité"
-                value={typeof sensorsData.humidite === 'number' ? sensorsData.humidite.toFixed(1) : sensorsData.humidite}
-                unit="%"
-                color="blue"
-                alert={sensorsData.humidite <= 15 && sensorsData.humidite !== '--'}
-              />
-              <SensorCard
-                icon={Thermometer}
-                label="Température"
-                value={typeof sensorsData.temperature === 'number' ? sensorsData.temperature.toFixed(1) : sensorsData.temperature}
-                unit="°C"
-                color="orange"
-                alert={sensorsData.temperature > 35 && sensorsData.temperature !== '--'}
-              />
-              <SensorCard icon={FlaskConical} label="pH du Sol" value={typeof sensorsData.ph === 'number' ? sensorsData.ph.toFixed(1) : sensorsData.ph} unit="" color="purple" />
-              
-              <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200 hover:shadow-xl transition-all duration-300">
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-4">Nutriments NPK</p>
-                <div className="flex justify-between items-end h-12">
-                  {[
-                    { l: 'N', v: sensorsData.N, c: 'bg-indigo-500' },
-                    { l: 'P', v: sensorsData.P, c: 'bg-emerald-500' },
-                    { l: 'K', v: sensorsData.K, c: 'bg-amber-500' }
-                  ].map((n, i) => (
-                    <div key={i} className="flex flex-col items-center gap-1 w-full">
-                      <div className="w-6 bg-slate-100 rounded-full relative overflow-hidden" style={{ height: '30px' }}>
-                        <motion.div
-                          initial={{ height: 0 }}
-                          animate={{ height: `${Math.min(100, (n.v / 150) * 100)}%` }}
-                          className={`absolute bottom-0 left-0 right-0 ${n.c}`}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 pt-4">
+                {/* Chart Section */}
+                <div className="bg-white dark:bg-slate-900 p-8 rounded-3xl shadow-sm border border-slate-200 dark:border-slate-800 lg:col-span-2">
+                  <div className="flex items-center justify-between mb-8">
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-white">{t.charts.soil_activity}</h3>
+                    <div className="flex gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 dark:bg-slate-800 px-3 py-1 rounded-lg border border-slate-100 dark:border-slate-700">{t.charts.last_7_days}</span>
+                    </div>
+                  </div>
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={chartData}>
+                        <defs>
+                          <linearGradient id="lineGradient" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.1} />
+                            <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                        <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} dy={10} />
+                        <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} />
+                        <Tooltip
+                          contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', padding: '12px' }}
+                          itemStyle={{ fontWeight: 'bold' }}
                         />
-                      </div>
-                      <div className="text-[10px] font-black text-slate-700">{n.v}</div>
->>>>>>> 7ad671e (Mise à jour AgriNature : Gestion Multi-Zones et Optimisation IoT)
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 pt-4">
-              {/* Chart Section */}
-              <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 lg:col-span-2">
-                <div className="flex items-center justify-between mb-8">
-                  <h3 className="text-lg font-bold text-slate-900">Activité du Sol</h3>
-                  <div className="flex gap-2">
-                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400 bg-slate-50 px-3 py-1 rounded-lg border border-slate-100">7 derniers jours</span>
+                        <Line type="monotone" dataKey="humidite" stroke="#10b981" strokeWidth={4} dot={{ r: 4, fill: '#10b981', strokeWidth: 2, stroke: '#fff' }} activeDot={{ r: 6, strokeWidth: 0 }} />
+                      </LineChart>
+                    </ResponsiveContainer>
                   </div>
                 </div>
-                <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartData}>
-                      <defs>
-                        <linearGradient id="lineGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.1} />
-                          <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} dy={10} />
-                      <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 12 }} />
-                      <Tooltip
-                        contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', padding: '12px' }}
-                        itemStyle={{ fontWeight: 'bold' }}
-                      />
-                      <Line type="monotone" dataKey="humidite" stroke="#10b981" strokeWidth={4} dot={{ r: 4, fill: '#10b981', strokeWidth: 2, stroke: '#fff' }} activeDot={{ r: 6, strokeWidth: 0 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
+
+                {/* AI Image Analysis Zone */}
+                <div id="analyses" className="relative group rounded-3xl overflow-hidden shadow-2xl transition-all duration-500 hover:scale-[1.02]">
+                  <div className="absolute inset-0 bg-slate-900">
+                    <img
+                      src="https://images.unsplash.com/photo-1523348837708-15d4a09cfac2?ixlib=rb-1.2.1&auto=format&fit=crop&w=800&q=80"
+                      alt="Agriculture Background"
+                      className="w-full h-full object-cover opacity-30 mix-blend-overlay"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-br from-emerald-600/90 to-slate-900/95"></div>
+                  </div>
+
+                  <div className="relative z-10 h-full p-8 flex flex-col items-center justify-center text-center text-white">
+                    <motion.div
+                      whileHover={{ scale: 1.1, rotate: 5 }}
+                      className="w-20 h-20 bg-white/10 backdrop-blur-xl rounded-2xl flex items-center justify-center mb-6 border border-white/20 shadow-2xl"
+                    >
+                      <Camera size={40} className="text-emerald-100" />
+                    </motion.div>
+
+                    <h3 className="text-2xl font-black mb-3 tracking-tight">{t.ai_scanner.title}</h3>
+                    <p className="text-emerald-100/70 text-sm mb-10 leading-relaxed max-w-[200px]">
+                      {t.ai_scanner.subtitle}
+                    </p>
+
+                    <button
+                      onClick={() => fileInputRef.current.click()}
+                      className="w-full bg-white text-emerald-800 font-black px-8 py-4 rounded-2xl shadow-xl hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center gap-3"
+                    >
+                      <Camera size={20} />
+                      {t.ai_scanner.button}
+                    </button>
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      onChange={handleFileUpload}
+                      className="hidden"
+                      accept="image/*"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* AI Image Analysis Zone */}
-              <div id="analyses" className="relative group rounded-3xl overflow-hidden shadow-2xl transition-all duration-500 hover:scale-[1.02]">
-                <div className="absolute inset-0 bg-slate-900">
-                  <img
-                    src="https://images.unsplash.com/photo-1523348837708-15d4a09cfac2?ixlib=rb-1.2.1&auto=format&fit=crop&w=800&q=80"
-                    alt="Agriculture Background"
-                    className="w-full h-full object-cover opacity-30 mix-blend-overlay"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-br from-emerald-600/90 to-slate-900/95"></div>
+              {/* IoT Control Section */}
+              <div id="iot" className="bg-white dark:bg-slate-900 rounded-[40px] p-8 shadow-sm border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-3 mb-8">
+                  <div className="bg-emerald-100 dark:bg-emerald-900/30 p-2 rounded-xl text-emerald-600 dark:text-emerald-400"><Droplets size={24} /></div>
+                  <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{t.iot_control.title}</h3>
                 </div>
 
-                <div className="relative z-10 h-full p-8 flex flex-col items-center justify-center text-center text-white">
-                  <motion.div
-                    whileHover={{ scale: 1.1, rotate: 5 }}
-                    className="w-20 h-20 bg-white/10 backdrop-blur-xl rounded-2xl flex items-center justify-center mb-6 border border-white/20 shadow-2xl"
-                  >
-                    <Camera size={40} className="text-emerald-100" />
-                  </motion.div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                  <div className="space-y-6">
+                    <div>
+                      <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.iot_control.mode}</p>
+                      <div className="flex p-1.5 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+                        {['manuel', 'auto'].map((m) => (
+                          <button
+                            key={m}
+                            onClick={() => togglePump('mode', m)}
+                            className={`flex-1 py-3 rounded-xl font-black text-sm transition-all ${pumpState.mode === m ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-md' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
+                          >
+                            {m === 'manuel' ? t.iot_control.manual : t.iot_control.auto}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                  <h3 className="text-2xl font-black mb-3 tracking-tight">Scanner de Santé IA</h3>
-                  <p className="text-emerald-100/70 text-sm mb-10 leading-relaxed max-w-[200px]">
-                    Analyse instantanée par vision artificielle pour détecter les pathologies végétales.
-                  </p>
-
-                  <button
-                    onClick={() => fileInputRef.current.click()}
-                    className="w-full bg-white text-emerald-800 font-black px-8 py-4 rounded-2xl shadow-xl hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center gap-3"
-                  >
-                    <Camera size={20} />
-                    NOUVELLE ANALYSE
-                  </button>
-                  <input
-                    type="file"
-                    ref={fileInputRef}
-                    onChange={handleFileUpload}
-                    className="hidden"
-                    accept="image/*"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Analysis Results Display */}
-            <AnimatePresence mode="wait">
-              {selectedImage && (
-                <motion.div
-                  initial={{ opacity: 0, y: 40 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.9 }}
-                  className="bg-white rounded-[40px] p-10 shadow-2xl border border-slate-200 relative overflow-hidden"
-                >
-                  <div className="flex flex-col lg:flex-row gap-12">
-                    {/* Image Preview with Scanning Animation */}
-                    <div className="w-full lg:w-[400px] relative">
-                      <div className="rounded-[32px] overflow-hidden border-8 border-slate-100 shadow-inner h-[400px] bg-slate-50 relative group">
-                        <img src={selectedImage} alt="Analyse" className="w-full h-full object-cover" />
-
-                        {isAnalyzing && (
-                          <>
-                            <motion.div
-                              initial={{ top: '0%' }}
-                              animate={{ top: '100%' }}
-                              transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-                              className="absolute left-0 right-0 h-1 bg-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.8)] z-20"
-                            />
-                            <div className="absolute inset-0 bg-emerald-500/10 backdrop-blur-[2px] z-10 animate-pulse"></div>
-                          </>
+                    <div className="bg-slate-50 dark:bg-slate-800/50 p-6 rounded-3xl border border-slate-100 dark:border-slate-700">
+                      <div className="flex items-center justify-between mb-6">
+                        <div className="flex items-center gap-3">
+                          <div className={`p-2 rounded-xl ${pumpState.isActive ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-400'}`}>
+                            <Power size={20} />
+                          </div>
+                          <div>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Statut Pompe</p>
+                            <p className={`text-sm font-black ${pumpState.isActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'}`}>
+                              {pumpState.isActive ? t.iot_control.pump_active : t.iot_control.pump_stopped}
+                            </p>
+                          </div>
+                        </div>
+                        {pumpState.mode === 'auto' && (
+                          <span className="px-3 py-1 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 text-[10px] font-black rounded-full border border-emerald-100 dark:border-emerald-800">IA ACTIVE</span>
                         )}
                       </div>
 
-                      <div className="absolute -bottom-4 -right-4 bg-white p-4 rounded-3xl shadow-xl border border-slate-100 flex items-center gap-3">
-                        <div className="bg-emerald-500 p-2 rounded-xl"><CheckCircle2 size={24} className="text-white" /></div>
-                        <div>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase">Image traitée</p>
-                          <p className="text-xs font-black text-slate-700">Source: Mobile Upload</p>
+                      <button
+                        disabled={pumpState.mode === 'auto'}
+                        onClick={() => togglePump('isActive', !pumpState.isActive)}
+                        className={`w-full py-4 rounded-2xl font-black transition-all flex items-center justify-center gap-3 ${pumpState.mode === 'auto' ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed opacity-50' : pumpState.isActive ? 'bg-rose-50 dark:bg-rose-900/20 text-rose-600 dark:text-rose-400 border border-rose-100 dark:border-rose-900/30 hover:bg-rose-100' : 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500'}`}
+                      >
+                        <Power size={20} />
+                        {pumpState.isActive ? t.iot_control.stop_pump : t.iot_control.start_pump}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-emerald-900 dark:bg-emerald-950 p-8 rounded-[40px] text-white relative overflow-hidden group">
+                    <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform duration-500">
+                      <Activity size={120} />
+                    </div>
+                    <div className="relative z-10 h-full flex flex-col justify-between">
+                      <div>
+                        <h4 className="text-xl font-black mb-2">Diagnostic Système</h4>
+                        <p className="text-emerald-100/60 text-sm leading-relaxed">
+                          {pumpState.mode === 'auto' ? t.iot_control.ia_managing : t.iot_control.manual_enabled}
+                        </p>
+                      </div>
+                      <div className="mt-8 pt-8 border-t border-white/10 space-y-4">
+                        <div className="flex justify-between text-xs font-bold text-emerald-400">
+                          <span>Connectivité</span>
+                          <span>98% Stable</span>
+                        </div>
+                        <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
+                          <motion.div initial={{ width: 0 }} animate={{ width: '98%' }} className="h-full bg-emerald-400" />
                         </div>
                       </div>
                     </div>
+                  </div>
+                </div>
+              </div>
 
-                    {/* Results Side */}
-                    <div className="flex-1 flex flex-col">
-                      {isAnalyzing ? (
-                        <div className="flex flex-col items-center justify-center h-full space-y-8 py-10">
-                          <div className="relative">
-                            <Loader2 className="animate-spin text-emerald-500" size={80} strokeWidth={1} />
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <span className="text-xl font-black text-emerald-600">{analysisStep + 1}</span>
-                            </div>
+              {/* ML Assistants Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                <div className="bg-white dark:bg-slate-900 rounded-[40px] p-8 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden relative group">
+                  <div className="relative z-10">
+                    <div className="flex items-center gap-3 mb-6">
+                      <div className="bg-indigo-100 dark:bg-indigo-900/30 p-2 rounded-xl text-indigo-600 dark:text-indigo-400"><Info size={24} /></div>
+                      <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{t.ml_assistants.crop_title}</h3>
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400 text-sm mb-8 leading-relaxed max-w-md">{t.ml_assistants.crop_desc}</p>
+                    <button onClick={handleGetCropRecommendation} disabled={isLoadingCrop} className="bg-indigo-600 text-white px-8 py-3.5 rounded-2xl font-black hover:bg-indigo-500 transition-all flex items-center gap-3 shadow-lg shadow-indigo-600/20">
+                      {isLoadingCrop ? <Loader2 className="animate-spin" size={20} /> : <Cpu size={20} />}
+                      {t.ml_assistants.crop_btn}
+                    </button>
+                    {cropRecommendation && (
+                      <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="mt-6 p-6 bg-gradient-to-br from-indigo-50 to-blue-50 dark:from-indigo-900/20 dark:to-blue-900/10 rounded-3xl border border-indigo-100 dark:border-indigo-800 shadow-inner">
+                        <div className="flex items-center justify-between mb-4">
+                           <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest">{t.ml_assistants.result_ia}</p>
+                           {mlConfidence && (
+                             <div className="flex items-center gap-1.5 bg-indigo-600 text-white px-3 py-1 rounded-full shadow-lg shadow-indigo-600/20">
+                               <div className="w-1 h-1 rounded-full bg-white animate-pulse" />
+                               <span className="text-[10px] font-black">{mlConfidence}% {language === 'ar' ? 'ثقة' : 'Confiance'}</span>
+                             </div>
+                           )}
+                        </div>
+                        <div className="flex items-center gap-4">
+                          <div className="w-12 h-12 rounded-2xl bg-white dark:bg-slate-800 shadow-sm flex items-center justify-center text-2xl">
+                            {cropRecommendation.toLowerCase().includes('rice') || cropRecommendation.toLowerCase().includes('riz') ? '🌾' : 
+                             cropRecommendation.toLowerCase().includes('maize') || cropRecommendation.toLowerCase().includes('maïs') ? '🌽' : 
+                             cropRecommendation.toLowerCase().includes('coffee') || cropRecommendation.toLowerCase().includes('café') ? '☕' : '🌱'}
                           </div>
-                          <div className="text-center space-y-2">
-                            <h4 className="text-2xl font-black text-slate-900 tracking-tight">{analysisSteps[analysisStep]}</h4>
-                            <p className="text-slate-500 font-medium animate-pulse italic">Calcul des réseaux de neurones en cours...</p>
+                          <div>
+                            <p className="text-sm font-bold text-slate-500 dark:text-slate-400">{language === 'ar' ? 'الزراعة الموصى بها' : 'Culture recommandée'}</p>
+                            <p className="text-2xl font-black text-slate-900 dark:text-white capitalize tracking-tight">{cropRecommendation}</p>
                           </div>
                         </div>
-                      ) : analysisResult ? (
-                        analysisResult.success === false ? (
-                          <motion.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            className="h-full flex flex-col items-center justify-center p-8 text-center"
-                          >
-                            <AlertTriangle size={64} className="text-rose-500 mb-6" />
-                            <h3 className="text-2xl font-black text-slate-900 mb-4">Erreur d'Analyse</h3>
-                            <p className="text-slate-600 font-medium mb-6">{analysisResult.message}</p>
-                            <button onClick={() => setSelectedImage(null)} className="px-6 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl font-bold text-slate-700 transition-colors">Réessayer</button>
-                          </motion.div>
-                        ) : (
-                        <motion.div
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          className="h-full flex flex-col"
-                        >
-                          <div className="flex items-start justify-between mb-8">
-                            <div>
-                              <span className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest border-2 mb-4 ${analysisResult.is_healthy ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-                                {analysisResult.is_healthy ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-                                {analysisResult.plante} • {analysisResult.is_healthy ? (language === 'ar' ? 'سليم' : 'Saine') : (language === 'ar' ? 'مريض' : 'Malade')}
-                              </span>
-                              <h3 className="text-4xl font-black text-slate-900 dark:text-white tracking-tighter leading-tight">
-                                {analysisResult.is_healthy ? (language === 'ar' ? `ورقة ${analysisResult.plante} سليمة` : `Feuille de ${analysisResult.plante} saine`) : analysisResult.maladie}
-                              </h3>
-                              {analysisResult.score_confiance < 50 && (
-                                <div className="mt-4 p-3 bg-amber-50 border-l-4 border-amber-400 text-amber-800 text-sm flex gap-3">
-                                  <AlertTriangle className="shrink-0" size={18} />
-                                  <p><strong>{language === 'ar' ? 'تشخيص غير مؤكد' : 'Diagnostic incertain'} ({analysisResult.score_confiance}%)</strong> : {language === 'ar' ? 'جودة الصورة أو نوع النبات قد لا يكون مثالياً.' : "La qualité de l'image ou l'espèce de la plante pourrait ne pas être optimale pour l'IA."}</p>
-                                </div>
-                              )}
-                              <p className="text-emerald-600 dark:text-emerald-400 font-bold mt-2 flex items-center gap-2">
-                                <Info size={16} /> {language === 'ar' ? 'النوع المحدد' : 'Espèce identifiée'} : {analysisResult.plante}
-                              </p>
-                            </div>
-
-                            {/* Circular Confidence Gauge */}
-                            <div className="relative w-28 h-28 flex items-center justify-center bg-slate-50 dark:bg-slate-800 rounded-full border-4 border-white dark:border-slate-700 shadow-xl">
-                              <svg className="w-24 h-24 transform -rotate-90">
-                                <circle cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent" className="text-slate-200 dark:text-slate-700" />
-                                <motion.circle
-                                  initial={{ strokeDasharray: "0 251" }}
-                                  animate={{ strokeDasharray: `${(analysisResult.score_confiance / 100) * 251} 251` }}
-                                  transition={{ duration: 1.5, ease: "easeOut" }}
-                                  cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent"
-                                  className={analysisResult.score_confiance > 80 ? "text-emerald-500" : "text-amber-500"}
-                                />
-                              </svg>
-                              <div className="absolute text-center">
-                                <span className="text-xl font-black text-slate-800 dark:text-white">{analysisResult.score_confiance}%</span>
-                                <p className="text-[8px] font-bold text-slate-400 uppercase tracking-tighter">Indice IA</p>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-1">
-                            <div className="bg-slate-50 p-6 rounded-[28px] border border-slate-100 flex flex-col">
-                              <h4 className="flex items-center gap-2 font-black text-slate-800 mb-4 uppercase text-xs tracking-widest">
-                                <Info size={16} className="text-emerald-500" />
-                                Description Pathologique
-                              </h4>
-                              <p className="text-sm text-slate-600 leading-relaxed flex-1">
-                                {analysisResult.description}
-                              </p>
-                            </div>
-
-                            <div className="bg-emerald-900 p-6 rounded-[28px] text-white flex flex-col shadow-xl shadow-emerald-900/20">
-                              <h4 className="flex items-center gap-2 font-black text-emerald-400 mb-4 uppercase text-xs tracking-widest">
-                                <Activity size={16} />
-                                Protocole de Traitement
-                              </h4>
-                              <ul className="space-y-3 flex-1">
-                                {analysisResult.solutions && analysisResult.solutions.map((sol, i) => (
-                                  <li key={i} className="text-sm font-medium flex items-start gap-3">
-                                    <div className="mt-1 bg-emerald-400 p-0.5 rounded-full"><ChevronRight size={12} className="text-emerald-900" /></div>
-                                    {sol}
-                                  </li>
-                                ))}
-                              </ul>
-                              <div className="mt-6 flex gap-2">
-                                <button onClick={handleDownloadPDF} className="flex-1 bg-white/10 hover:bg-white/20 transition py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
-                                  <Download size={14} /> Rapport PDF
-                                </button>
-                                <button onClick={handleShare} className="flex-1 bg-emerald-500 hover:bg-emerald-400 transition py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
-                                  <Share2 size={14} /> Partager
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-          {/* IoT Control Section */}
-          <div id="iot" className="bg-white dark:bg-slate-900 rounded-[40px] p-8 shadow-sm border border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-3 mb-8">
-              <div className="bg-emerald-100 dark:bg-emerald-900/30 p-2 rounded-xl text-emerald-600 dark:text-emerald-400"><Droplets size={24} /></div>
-              <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{t.iot_control.title}</h3>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              <div className="space-y-6">
-                <div>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.iot_control.mode}</p>
-                  <div className="flex bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-fit">
-                    <button
-                      onClick={() => togglePump('mode', 'manuel')}
-                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'manuel' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
-                    >
-                      {t.iot_control.manual}
-                    </button>
-                    <button
-                      onClick={() => togglePump('mode', 'auto')}
-                      className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'auto' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
-                    >
-                      {t.iot_control.auto}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{t.iot_control.direct_command}</p>
-                  <button
-                    disabled={pumpState.mode === 'auto'}
-                    onClick={() => togglePump('isActive', !pumpState.isActive)}
-                    className={`
-                      w-full py-4 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-3 shadow-lg
-                      ${pumpState.mode === 'auto' ? 'bg-slate-50 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed shadow-none' : 
-                        pumpState.isActive ? 'bg-rose-500 text-white shadow-rose-200 hover:bg-rose-600' : 'bg-emerald-500 text-white shadow-emerald-200 hover:bg-emerald-600'}
-                    `}
-                  >
-                    <Power size={20} />
-                    {pumpState.isActive ? t.iot_control.stop_pump : t.iot_control.start_pump}
-                  </button>
-                  {pumpState.mode === 'auto' && (
-                    <p className="mt-3 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase flex items-center gap-2">
-                      <Info size={12} /> {t.iot_control.ia_managing}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-[32px] p-8 border border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center text-center">
-                <div className={`w-24 h-24 rounded-full flex items-center justify-center mb-6 transition-all duration-500 ${pumpState.isActive ? 'bg-emerald-500 text-white shadow-2xl shadow-emerald-500/50 animate-pulse' : 'bg-slate-200 dark:bg-slate-700 text-slate-400 dark:text-slate-500'}`}>
-                  <Droplets size={48} />
-                </div>
-                <h4 className="text-lg font-black text-slate-800 dark:text-white mb-1">
-                  {pumpState.isActive ? t.iot_control.pump_active : t.iot_control.pump_stopped}
-                </h4>
-                <p className="text-sm text-slate-500 dark:text-slate-400 font-medium">
-                  {pumpState.mode === 'auto' ? t.iot_control.auto_enabled : t.iot_control.manual_enabled}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Machine Learning Assistants Section */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            <AssistantCard
-              title={t.ml_assistants.crop_title}
-              description={t.ml_assistants.crop_desc}
-              icon={Activity}
-              color="emerald"
-              loading={isLoadingCrop}
-              result={cropRecommendation}
-              onAction={handleRecommendCrop}
-              actionLabel={t.ml_assistants.crop_btn}
-              t={t}
-            />
-            <AssistantCard
-              title={t.ml_assistants.fert_title}
-              description={t.ml_assistants.fert_desc}
-              icon={FlaskConical}
-              color="indigo"
-              loading={isLoadingFertilizer}
-              result={fertilizerRecommendation}
-              onAction={handleRecommendFertilizer}
-              actionLabel={t.ml_assistants.fert_btn}
-              isList={true}
-              t={t}
-            />
-          </div>
-
-          {/* Modal de Recadrage */}
-          <AnimatePresence>
-            {showCropModal && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-sm"
-              >
-                <motion.div
-                  initial={{ scale: 0.95 }}
-                  animate={{ scale: 1 }}
-                  exit={{ scale: 0.95 }}
-                  className="bg-white rounded-[32px] p-8 max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-                >
-                  <h3 className="text-2xl font-black text-slate-800 mb-2">Recadrer la feuille</h3>
-                  <p className="text-slate-500 mb-6 text-sm">Aidez l'IA en centrant la feuille malade et en retirant un maximum d'arrière-plan.</p>
-                  
-                  <div className="flex-1 overflow-auto bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 p-4 flex items-center justify-center min-h-[300px]">
-                    <ReactCrop
-                      crop={crop}
-                      onChange={c => setCrop(c)}
-                      onComplete={c => setCompletedCrop(c)}
-                      aspect={1}
-                      className="max-h-[50vh]"
-                    >
-                      <img
-                        ref={imgRef}
-                        src={imageToCrop}
-                        alt="Crop"
-                        onLoad={onImageLoad}
-                        className="max-h-[50vh] w-auto object-contain"
-                      />
-                    </ReactCrop>
-                  </div>
-                  
-                  <div className="flex justify-end gap-4 mt-8">
-                    <button
-                      onClick={() => setShowCropModal(false)}
-                      className="px-6 py-3 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-colors"
-                    >
-                      Annuler
-                    </button>
-                    <button
-                      onClick={handleCropComplete}
-                      className="px-6 py-3 rounded-xl font-bold text-white bg-emerald-500 hover:bg-emerald-600 shadow-lg shadow-emerald-500/30 transition-all flex items-center gap-2"
-                    >
-                      <CheckCircle2 size={20} />
-                      Valider et Analyser
-                    </button>
-=======
-                        </motion.div>
-                        )
-                      ) : null}
-                    </div>
->>>>>>> 7ad671e (Mise à jour AgriNature : Gestion Multi-Zones et Optimisation IoT)
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* IoT Control Section */}
-            <div id="iot" className="bg-white rounded-[40px] p-8 shadow-sm border border-slate-200">
-              <div className="flex items-center gap-3 mb-8">
-                <div className="bg-emerald-100 p-2 rounded-xl text-emerald-600"><Droplets size={24} /></div>
-                <h3 className="text-xl font-black text-slate-900 tracking-tight">Contrôle de l'Irrigation</h3>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                <div className="space-y-6">
-                  <div>
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Mode de Fonctionnement</p>
-                    <div className="flex bg-slate-100 p-1.5 rounded-2xl w-fit">
-                      <button
-                        onClick={() => togglePump('mode', 'manuel')}
-                        className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'manuel' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-                      >
-                        MANUEL
-                      </button>
-                      <button
-                        onClick={() => togglePump('mode', 'auto')}
-                        className={`px-6 py-2.5 rounded-xl text-sm font-black transition-all ${pumpState.mode === 'auto' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-                      >
-                        AUTOMATIQUE (IA)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">Commande Directe</p>
-                    <button
-                      disabled={pumpState.mode === 'auto'}
-                      onClick={() => togglePump('isActive', !pumpState.isActive)}
-                      className={`
-                        w-full py-4 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-3 shadow-lg
-                        ${pumpState.mode === 'auto' ? 'bg-slate-50 text-slate-300 cursor-not-allowed shadow-none' : 
-                          pumpState.isActive ? 'bg-rose-500 text-white shadow-rose-200 hover:bg-rose-600' : 'bg-emerald-500 text-white shadow-emerald-200 hover:bg-emerald-600'}
-                      `}
-                    >
-                      <Power size={20} />
-                      {pumpState.isActive ? "ARRÊTER LA POMPE" : "DÉMARRER LA POMPE"}
-                    </button>
-                    {pumpState.mode === 'auto' && (
-                      <p className="mt-3 text-[10px] font-bold text-emerald-600 uppercase flex items-center gap-2">
-                        <Info size={12} /> L'IA gère actuellement l'arrosage selon l'humidité du sol.
-                      </p>
+                      </motion.div>
                     )}
                   </div>
                 </div>
 
-                <div className="bg-slate-50 rounded-[32px] p-8 border border-slate-100 flex flex-col items-center justify-center text-center">
-                  <div className={`w-24 h-24 rounded-full flex items-center justify-center mb-6 transition-all duration-500 ${pumpState.isActive ? 'bg-emerald-500 text-white shadow-2xl shadow-emerald-500/50 animate-pulse' : 'bg-slate-200 text-slate-400'}`}>
-                    <Droplets size={48} />
+                <div className="bg-white dark:bg-slate-900 rounded-[40px] p-8 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden relative group">
+                  <div className="relative z-10">
+                    <div className="flex items-center gap-3 mb-6">
+                      <div className="bg-emerald-100 dark:bg-emerald-900/30 p-2 rounded-xl text-emerald-600 dark:text-emerald-400"><FlaskConical size={24} /></div>
+                      <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{t.ml_assistants.fert_title}</h3>
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400 text-sm mb-8 leading-relaxed max-w-md">{t.ml_assistants.fert_desc}</p>
+                    <button onClick={handleGetFertilizerRecommendation} disabled={isLoadingFertilizer} className="bg-emerald-600 text-white px-8 py-3.5 rounded-2xl font-black hover:bg-emerald-500 transition-all flex items-center gap-3 shadow-lg shadow-emerald-600/20">
+                      {isLoadingFertilizer ? <Loader2 className="animate-spin" size={20} /> : <Activity size={20} />}
+                      {t.ml_assistants.fert_btn}
+                    </button>
+                    {fertilizerRecommendation && (
+                      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-6 p-6 glass-card rounded-3xl border-emerald-500/30">
+                        <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase mb-3 glow-text">{t.ml_assistants.result_ia}</p>
+                        <div className="space-y-2">
+                           {Array.isArray(fertilizerRecommendation) ? fertilizerRecommendation.map((rec, i) => (
+                             <div key={i} className="flex items-center gap-3 text-slate-700 dark:text-slate-200">
+                               <CheckCircle2 size={16} className="text-emerald-500" />
+                               <span className="text-sm font-bold">{rec}</span>
+                             </div>
+                           )) : <p className="text-sm font-bold">{fertilizerRecommendation}</p>}
+                        </div>
+                      </motion.div>
+                    )}
                   </div>
-                  <h4 className="text-lg font-black text-slate-800 mb-1">
-                    {pumpState.isActive ? "Pompe en cours d'utilisation" : "Pompe à l'arrêt"}
-                  </h4>
-                  <p className="text-sm text-slate-500 font-medium">
-                    {pumpState.mode === 'auto' ? "Gestion intelligente activée" : "Mode manuel activé"}
-                  </p>
                 </div>
               </div>
-            </div>
-
-            {/* Machine Learning Assistants Section */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              <AssistantCard
-                title="Recommandation de Culture"
-                description="Basé sur l'analyse multivariée (Random Forest) des nutriments et du climat."
-                icon={Activity}
-                color="emerald"
-                loading={isLoadingCrop}
-                result={cropRecommendation}
-                onAction={handleRecommendCrop}
-                actionLabel="Lancer la Prédiction"
-              />
-              <AssistantCard
-                title="Optimisation NPK"
-                description="Ajustement précis de la fertilisation pour maximiser le rendement."
-                icon={FlaskConical}
-                color="indigo"
-                loading={isLoadingFertilizer}
-                result={fertilizerRecommendation}
-                onAction={handleRecommendFertilizer}
-                actionLabel="Calculer les Besoins"
-                isList={true}
-              />
-            </div>
-
-            {/* Modal de Recadrage */}
-            <AnimatePresence>
-              {showCropModal && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-sm"
-                >
-                  <motion.div
-                    initial={{ scale: 0.95 }}
-                    animate={{ scale: 1 }}
-                    exit={{ scale: 0.95 }}
-                    className="bg-white rounded-[32px] p-8 max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-                  >
-                    <h3 className="text-2xl font-black text-slate-800 mb-2">Recadrer la feuille</h3>
-                    <p className="text-slate-500 mb-6 text-sm">Aidez l'IA en centrant la feuille malade et en retirant un maximum d'arrière-plan.</p>
-                    
-                    <div className="flex-1 overflow-auto bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 p-4 flex items-center justify-center min-h-[300px]">
-                      <ReactCrop
-                        crop={crop}
-                        onChange={c => setCrop(c)}
-                        onComplete={c => setCompletedCrop(c)}
-                        aspect={1}
-                        className="max-h-[50vh]"
-                      >
-                        <img
-                          ref={imgRef}
-                          src={imageToCrop}
-                          alt="Crop"
-                          onLoad={onImageLoad}
-                          className="max-h-[50vh] w-auto object-contain"
-                        />
-                      </ReactCrop>
-                    </div>
-                    
-                    <div className="flex justify-end gap-4 mt-8">
-                      <button
-                        onClick={() => setShowCropModal(false)}
-                        className="px-6 py-3 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition-colors"
-                      >
-                        Annuler
-                      </button>
-                      <button
-                        onClick={handleCropComplete}
-                        className="px-6 py-3 rounded-xl font-bold text-white bg-emerald-500 hover:bg-emerald-600 shadow-lg shadow-emerald-500/30 transition-all flex items-center gap-2"
-                      >
-                        <CheckCircle2 size={20} />
-                        Valider et Analyser
-                      </button>
-                    </div>
-                  </motion.div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-          </div>
-        ) : activeView === 'history' ? (
-          <AnalysisHistory 
-            history={analysisHistory} 
-            onViewDetail={(item) => {
-              setAnalysisResult(item.result);
-              setSelectedImage(item.image);
-              setActiveView('dashboard');
-              setTimeout(() => {
-                const el = document.getElementById('analyses');
-                if (el) el.scrollIntoView({ behavior: 'smooth' });
-              }, 100);
-            }}
-            onDelete={(id) => setAnalysisHistory(prev => prev.filter(item => item.id !== id))}
-          />
-        ) : activeView === 'zones' ? (
-          <ZoneManager 
-            zones={zones} 
-            activeZoneId={activeZoneId}
-            onSwitchZone={(id) => {
-              setActiveZoneId(id);
-              setActiveView('dashboard');
-            }}
-            onAddZone={(newZone) => setZones([...zones, { 
-              ...newZone, 
-              id: 'zone-' + Date.now(), 
-              sensorsData: { 
-                humidite: 50, 
-                temperature: 25, 
-                ph: 6.5, 
-                N: 40 + Math.floor(Math.random() * 40), 
-                P: 30 + Math.floor(Math.random() * 30), 
-                K: 20 + Math.floor(Math.random() * 20), 
-                rainfall: 0 
-              } 
-            }])}
-            onDeleteZone={(id) => {
-              const filtered = zones.filter(z => z.id !== id);
-              if (filtered.length > 0) {
-                setZones(filtered);
-                if (activeZoneId === id) setActiveZoneId(filtered[0].id);
-              }
-            }}
-          />
-        ) : (
-          <ChatInterface 
-            sessions={sessions}
-            currentSessionId={currentSessionId}
-            setCurrentSessionId={setCurrentSessionId}
-            onNewChat={handleNewChat}
-            onDeleteChat={handleDeleteChat}
-            messages={chatMessages}
-            input={inputMessage}
-            setInput={setInputMessage}
-            onSend={handleSendMessage}
-            isTyping={isTyping}
-            chatEndRef={chatEndRef}
-          />
-        )}
-      </main>
-
-      {/* Floating Chatbot */}
-      <div className="fixed bottom-6 right-6 z-50">
-        <AnimatePresence>
-<<<<<<< HEAD
-          {isChatOpen && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.8, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.8, y: 20 }}
-              className="absolute bottom-20 right-0 w-80 md:w-96 bg-white dark:bg-slate-900 rounded-[32px] shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col h-[500px]"
-            >
-              {/* Chat Header */}
-              <div className="bg-emerald-600 p-6 text-white flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="bg-white/20 p-2 rounded-lg">
-                    <Activity size={20} />
-                  </div>
-                  <div>
-                    <h4 className="font-black text-sm uppercase tracking-wider">AgriBot Expert</h4>
-                    <p className="text-[10px] text-emerald-100 font-bold">{t.chatbot.online}</p>
-                  </div>
+            </>
+          ) : activeView === 'zones' ? (
+            <div className="bg-white dark:bg-slate-900 rounded-[40px] p-10 shadow-sm border border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between mb-10">
+                <div>
+                  <h3 className="text-3xl font-black text-slate-900 dark:text-white tracking-tighter">{language === 'ar' ? 'إدارة المناطق' : 'Gestion des Exploitations'}</h3>
+                  <p className="text-slate-500 font-medium">{language === 'ar' ? 'أضف وتحكم في مزارعك المختلفة' : 'Ajoutez et pilotez vos différentes zones de culture.'}</p>
                 </div>
-                <button onClick={() => setIsChatOpen(false)} className="hover:bg-white/20 p-2 rounded-full transition-colors">
-                  <X size={20} />
+                <button 
+                  onClick={() => setShowAddZoneModal(true)}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-3 rounded-2xl font-bold flex items-center gap-3 transition-all shadow-lg shadow-emerald-600/20"
+                >
+                  <Plus size={20} />
+                  {language === 'ar' ? 'إضافة منطقة' : 'Ajouter une Zone'}
                 </button>
               </div>
 
-              {/* Chat Messages */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50 dark:bg-slate-950">
-                {chatMessages.map((msg, i) => (
-                  <motion.div
-                    key={i}
-                    initial={{ opacity: 0, x: msg.role === 'user' ? 20 : -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <div className={`
-                      max-w-[85%] p-4 rounded-2xl text-sm font-medium shadow-sm
-                      ${msg.role === 'user' ? 'bg-emerald-600 text-white rounded-tr-none' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-tl-none border border-slate-100 dark:border-slate-700'}
-                    `}>
-                      {msg.text}
-                    </div>
-                  </motion.div>
-                ))}
-                {isTyping && (
-                  <div className="flex justify-start">
-                    <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl rounded-tl-none border border-slate-100 dark:border-slate-700 flex gap-1">
-                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce"></div>
-                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.2s]"></div>
-                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.4s]"></div>
-                    </div>
+              {/* Add Zone Modal */}
+              <AnimatePresence>
+                {showAddZoneModal && (
+                  <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-md">
+                    <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white dark:bg-slate-900 rounded-[40px] p-8 max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl">
+                      <div className="mb-6 flex justify-between items-center">
+                        <h3 className="text-2xl font-black text-slate-900 dark:text-white">Nouvelle Exploitation</h3>
+                        <button onClick={() => setShowAddZoneModal(false)} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full"><X size={24} /></button>
+                      </div>
+                      
+                      <div className="space-y-4">
+                        <div>
+                          <label className="text-xs font-black text-slate-400 uppercase mb-2 block">Nom de la Zone</label>
+                          <input 
+                            type="text" 
+                            placeholder="Ex: Parcelle Nord"
+                            className="w-full bg-slate-50 dark:bg-slate-800 border-none rounded-2xl py-4 px-6 focus:ring-2 focus:ring-emerald-500"
+                            value={newZoneForm.name}
+                            onChange={(e) => setNewZoneForm({...newZoneForm, name: e.target.value})}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          <div>
+                            <label className="text-xs font-black text-slate-400 uppercase mb-2 block">Superficie (ha)</label>
+                            <input 
+                              type="text" 
+                              placeholder="Ex: 5"
+                              className="w-full bg-slate-50 dark:bg-slate-800 border-none rounded-2xl py-4 px-6 focus:ring-2 focus:ring-emerald-500"
+                              value={newZoneForm.area}
+                              onChange={(e) => setNewZoneForm({...newZoneForm, area: e.target.value})}
+                            />
+                          </div>
+                          <div>
+                            <label className="text-xs font-black text-slate-400 uppercase mb-2 block">Type de Sol</label>
+                            <select 
+                              className="w-full bg-slate-50 dark:bg-slate-800 border-none rounded-2xl py-4 px-6 focus:ring-2 focus:ring-emerald-500"
+                              value={newZoneForm.soilType}
+                              onChange={(e) => setNewZoneForm({...newZoneForm, soilType: e.target.value})}
+                            >
+                              <option>Argilo-limoneux</option>
+                              <option>Sableux</option>
+                              <option>Calcaire</option>
+                              <option>Humifère</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-xs font-black text-slate-400 uppercase mb-2 block">Culture Actuelle</label>
+                          <input 
+                            type="text" 
+                            placeholder="Ex: Blé, Maïs..."
+                            className="w-full bg-slate-50 dark:bg-slate-800 border-none rounded-2xl py-4 px-6 focus:ring-2 focus:ring-emerald-500"
+                            value={newZoneForm.activeCrop}
+                            onChange={(e) => setNewZoneForm({...newZoneForm, activeCrop: e.target.value})}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="mt-8 flex gap-4">
+                        <button 
+                          onClick={() => {
+                            if (!newZoneForm.name || !newZoneForm.activeCrop) return;
+                            const newZone = {
+                              id: `zone-${Date.now()}`,
+                              name: newZoneForm.name,
+                              area: `${newZoneForm.area} ha`,
+                              soilType: newZoneForm.soilType,
+                              activeCrop: newZoneForm.activeCrop,
+                              // Valeurs de départ aléatoires pour que chaque zone soit unique
+                              sensorsData: { 
+                                humidite: Math.floor(Math.random() * 40 + 30), 
+                                temperature: Math.floor(Math.random() * 10 + 20), 
+                                ph: parseFloat((Math.random() * 2 + 5.5).toFixed(1)), 
+                                N: Math.floor(Math.random() * 60 + 40), 
+                                P: Math.floor(Math.random() * 40 + 20), 
+                                K: Math.floor(Math.random() * 40 + 20) 
+                              },
+                              pumpState: { isActive: false, mode: 'manuel' }
+                            };
+                            setZones([...zones, newZone]);
+                            setShowAddZoneModal(false);
+                            setNewZoneForm({ name: '', area: '', soilType: 'Argilo-limoneux', activeCrop: '' });
+                          }}
+                          className="w-full py-4 bg-emerald-600 text-white font-black rounded-2xl shadow-lg shadow-emerald-600/20 active:scale-95 transition-all"
+                        >
+                          Créer l'Exploitation
+                        </button>
+                      </div>
+                    </motion.div>
                   </div>
                 )}
-                <div ref={chatEndRef} />
+              </AnimatePresence>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {zones.map(zone => (
+                  <div 
+                    key={zone.id}
+                    className={`p-6 rounded-[32px] border-2 transition-all cursor-pointer ${activeZoneId === zone.id ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-900/10' : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-200'}`}
+                    onClick={() => {
+                      setActiveZoneId(zone.id);
+                      setActiveView('dashboard');
+                    }}
+                  >
+                    <div className="flex justify-between items-start mb-6">
+                      <div className={`p-3 rounded-2xl ${activeZoneId === zone.id ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-400'}`}>
+                        <MapPin size={24} />
+                      </div>
+                      {zone.id !== 'default' && (
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setZones(zones.filter(z => z.id !== zone.id));
+                            if (activeZoneId === zone.id) setActiveZoneId('default');
+                          }}
+                          className="text-slate-300 hover:text-rose-500 transition-colors"
+                        >
+                          <X size={20} />
+                        </button>
+                      )}
+                    </div>
+                    <h4 className="text-xl font-black text-slate-900 dark:text-white mb-1">{zone.name}</h4>
+                    <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4">{zone.area} • {zone.soilType}</p>
+                    <div className="flex items-center gap-2 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                      <Activity size={16} />
+                      {zone.activeCrop}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : activeView === 'history' ? (
+            <div className="bg-white dark:bg-slate-900 rounded-[40px] p-10 shadow-sm border border-slate-200 dark:border-slate-800">
+              <div className="mb-10">
+                <h3 className="text-3xl font-black text-slate-900 dark:text-white tracking-tighter">{language === 'ar' ? 'سجل التحليلات' : 'Historique des Analyses'}</h3>
+                <p className="text-slate-500 font-medium">{language === 'ar' ? 'تتبع صحة نباتاتك بمرور الوقت' : 'Retrouvez tous vos scans passés et suivez l\'évolution de vos cultures.'}</p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                {analysisHistory.map((item) => (
+                  <div key={item.id} className="bg-slate-50 dark:bg-slate-800/50 rounded-3xl overflow-hidden border border-slate-100 dark:border-slate-700 hover:shadow-xl transition-all group">
+                    <div className="h-40 relative">
+                      <img src={item.image} alt="Scan" className="w-full h-full object-cover" />
+                      <div className="absolute top-3 right-3 px-3 py-1 bg-white/90 dark:bg-slate-900/90 rounded-full text-[10px] font-black">{item.date}</div>
+                    </div>
+                    <div className="p-4">
+                      <div className="flex items-center gap-2 mb-2">
+                        <span className={`w-2 h-2 rounded-full ${item.result.is_healthy ? 'bg-emerald-500' : 'bg-rose-500'}`}></span>
+                        <p className="text-xs font-black text-slate-700 dark:text-slate-200">{item.result.plante}</p>
+                      </div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{item.result.is_healthy ? 'Saine' : item.result.maladie}</p>
+                      <button 
+                        onClick={() => {
+                          setSelectedImage(item.image);
+                          setAnalysisResult(item.result);
+                          setActiveView('dashboard');
+                          setTimeout(() => {
+                            const el = document.getElementById('analyses');
+                            if (el) el.scrollIntoView({ behavior: 'smooth' });
+                          }, 100);
+                        }}
+                        className="w-full mt-4 py-2 bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-black rounded-xl border border-emerald-100 dark:border-emerald-800 hover:bg-emerald-600 hover:text-white transition-all"
+                      >
+                        Voir détails
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : activeView === 'chat' ? (
+            <div className="h-full flex gap-6">
+              {/* Sidebar Sessions */}
+              <div className="w-72 bg-white dark:bg-slate-900 rounded-[40px] border border-slate-200 dark:border-slate-800 flex flex-col hidden lg:flex overflow-hidden">
+                <div className="p-6 border-b border-slate-100 dark:border-slate-800">
+                  <button onClick={handleNewChat} className="w-full bg-emerald-600 text-white py-3 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-emerald-500 transition-all shadow-lg shadow-emerald-600/20">
+                    <Plus size={18} /> Nouvelle Discussion
+                  </button>
+                </div>
+                <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                  {sessions.map(s => (
+                    <div 
+                      key={s.id} 
+                      onClick={() => setCurrentSessionId(s.id)}
+                      className={`p-4 rounded-2xl cursor-pointer group relative transition-all ${currentSessionId === s.id ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <MessageCircle size={18} />
+                        <span className="text-xs font-black truncate pr-6">{s.title}</span>
+                      </div>
+                      <button onClick={(e) => handleDeleteChat(s.id, e)} className="absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 hover:text-rose-500 transition-all p-1">
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
 
-              {/* Chat Input */}
-              <form onSubmit={handleSendMessage} className="p-4 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 flex gap-2">
-                <input
-                  type="text"
-                  value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
-                  placeholder={t.chatbot.placeholder}
-                  className="flex-1 bg-slate-100 dark:bg-slate-800 border-none rounded-xl px-4 py-3 text-sm font-medium focus:ring-2 focus:ring-emerald-500 transition-all outline-none text-slate-900 dark:text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={!inputMessage.trim()}
-                  className="bg-emerald-600 text-white p-3 rounded-xl hover:bg-emerald-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 transition-all shadow-lg shadow-emerald-600/20"
-                >
-                  <Send size={20} />
-                </button>
-              </form>
-            </motion.div>
-          )}
-=======
-          {/* Interface flottante supprimée au profit de la vue dédiée */}
->>>>>>> 7ad671e (Mise à jour AgriNature : Gestion Multi-Zones et Optimisation IoT)
-        </AnimatePresence>
+              {/* Chat Window */}
+              <div className="flex-1 bg-white dark:bg-slate-900 rounded-[40px] border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden relative">
+                <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-900/30 rounded-full flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                      <MessageCircle size={20} />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-slate-900 dark:text-white">{t.chatbot.online.split(' • ')[0]}</h3>
+                      <p className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest">{t.chatbot.online.split(' • ')[1]}</p>
+                    </div>
+                  </div>
+                </div>
 
-        <motion.button
-          whileHover={{ scale: 1.1 }}
-          whileTap={{ scale: 0.9 }}
-          onClick={() => setActiveView('chat')}
-          className={`
-            w-16 h-16 rounded-full flex items-center justify-center shadow-2xl transition-all duration-300
-            ${activeView === 'chat' ? 'scale-0 opacity-0' : 'bg-emerald-600 text-white'}
-          `}
-        >
-          <MessageCircle size={28} />
-        </motion.button>
-      </div>
+                <div className="flex-1 overflow-y-auto p-8 space-y-6">
+                  {chatMessages.map((msg, i) => (
+                    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`max-w-[80%] p-4 rounded-3xl ${msg.role === 'user' ? 'bg-emerald-600 text-white rounded-tr-none' : 'bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-tl-none border border-slate-100 dark:border-slate-700'}`}>
+                        <div className="prose prose-sm prose-emerald dark:prose-invert max-w-none">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                        </div>
+                      </div>
+                    </motion.div>
+                  ))}
+                  {isTyping && (
+                    <div className="flex justify-start">
+                      <div className="bg-slate-50 dark:bg-slate-800 p-4 rounded-3xl rounded-tl-none border border-slate-100 dark:border-slate-700">
+                        <div className="flex gap-1.5">
+                          <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce" />
+                          <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.2s]" />
+                          <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.4s]" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <div className="p-6 bg-slate-50/50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800">
+                  <form onSubmit={handleSendMessage} className="relative">
+                    <input
+                      type="text"
+                      value={inputMessage}
+                      onChange={(e) => setInputMessage(e.target.value)}
+                      placeholder={t.chatbot.placeholder}
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl py-4 pl-6 pr-14 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:text-white"
+                    />
+                    <button type="submit" className="absolute right-2 top-1/2 -translate-y-1/2 p-3 bg-emerald-600 text-white rounded-xl hover:bg-emerald-500 transition-all shadow-lg shadow-emerald-600/20">
+                      <Send size={18} />
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Analysis Results Display */}
+          <AnimatePresence mode="wait">
+            {selectedImage && analysisResult && (
+              <motion.div
+                initial={{ opacity: 0, y: 40 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.9 }}
+                className="bg-white dark:bg-slate-900 rounded-[40px] p-10 shadow-2xl border border-slate-200 dark:border-slate-800 relative overflow-hidden"
+              >
+                <div className="flex flex-col lg:flex-row gap-12">
+                  {/* Image Preview with Scanning Animation */}
+                  <div className="w-full lg:w-[400px] relative">
+                    <div className="rounded-[32px] overflow-hidden border-8 border-slate-100 dark:border-slate-800 shadow-inner h-[400px] bg-slate-50 dark:bg-slate-800 relative group">
+                      <img src={selectedImage} alt="Analyse" className="w-full h-full object-cover" />
+                      {isAnalyzing && (
+                        <>
+                          <motion.div initial={{ top: '0%' }} animate={{ top: '100%' }} transition={{ duration: 2, repeat: Infinity, ease: "linear" }} className="absolute left-0 right-0 h-1 bg-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.8)] z-20" />
+                          <div className="absolute inset-0 bg-emerald-500/10 backdrop-blur-[2px] z-10 animate-pulse"></div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex-1">
+                    <div className="flex items-start justify-between mb-8">
+                      <div>
+                        <span className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest border-2 mb-4 ${analysisResult.is_healthy ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
+                          {analysisResult.is_healthy ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+                          {analysisResult.plante} • {analysisResult.is_healthy ? (language === 'ar' ? 'سليم' : 'Saine') : (language === 'ar' ? 'مريض' : 'Malade')}
+                        </span>
+                        <h3 className="text-4xl font-black text-slate-900 dark:text-white tracking-tighter leading-tight">
+                          {analysisResult.is_healthy ? (language === 'ar' ? `ورقة ${analysisResult.plante} سليمة` : `Feuille de ${analysisResult.plante} saine`) : analysisResult.maladie}
+                        </h3>
+                        {analysisResult.score_confiance < 50 && (
+                          <div className="mt-4 p-3 bg-amber-50 border-l-4 border-amber-400 text-amber-800 text-sm flex gap-3">
+                            <AlertTriangle className="shrink-0" size={18} />
+                            <p><strong>Diagnostic incertain ({analysisResult.score_confiance}%)</strong> : La qualité de l'image ou l'espèce de la plante pourrait ne pas être optimale.</p>
+                          </div>
+                        )}
+                      </div>
+                      <div className="relative w-28 h-28 flex items-center justify-center bg-slate-50 dark:bg-slate-800 rounded-full border-4 border-white dark:border-slate-700 shadow-xl">
+                        <svg className="w-24 h-24 transform -rotate-90">
+                          <circle cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent" className="text-slate-200 dark:text-slate-700" />
+                          <motion.circle initial={{ strokeDasharray: "0 251" }} animate={{ strokeDasharray: `${(analysisResult.score_confiance / 100) * 251} 251` }} transition={{ duration: 1.5, ease: "easeOut" }} cx="48" cy="48" r="40" stroke="currentColor" strokeWidth="8" fill="transparent" className={analysisResult.score_confiance > 80 ? "text-emerald-500" : "text-amber-500"} />
+                        </svg>
+                        <div className="absolute text-center">
+                          <span className="text-xl font-black text-slate-800 dark:text-white">{analysisResult.score_confiance}%</span>
+                          <p className="text-[8px] font-bold text-slate-400 uppercase">Indice IA</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-1">
+                      <div className="bg-slate-50 dark:bg-slate-800/50 p-6 rounded-[28px] border border-slate-100 dark:border-slate-700 flex flex-col">
+                        <h4 className="flex items-center gap-2 font-black text-slate-800 dark:text-slate-200 mb-4 uppercase text-xs tracking-widest"><Info size={16} className="text-emerald-500" /> Description</h4>
+                        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{analysisResult.description}</p>
+                      </div>
+                      <div className="bg-emerald-900 dark:bg-emerald-950 p-6 rounded-[28px] text-white flex flex-col shadow-xl">
+                        <h4 className="flex items-center gap-2 font-black text-emerald-400 mb-4 uppercase text-xs tracking-widest"><Activity size={16} /> Protocole</h4>
+                        <ul className="space-y-3 flex-1">
+                          {analysisResult.solutions && analysisResult.solutions.map((sol, i) => (
+                            <li key={i} className="text-sm font-medium flex items-start gap-3">
+                              <div className="mt-1 bg-emerald-400 p-0.5 rounded-full"><ChevronRight size={12} className="text-emerald-900" /></div>
+                              {sol}
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="mt-6 flex gap-2">
+                          <button onClick={handleDownloadPDF} className="flex-1 bg-white/10 hover:bg-white/20 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2"><Download size={14} /> PDF</button>
+                          <button onClick={handleShare} className="flex-1 bg-emerald-500 hover:bg-emerald-400 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2"><Share2 size={14} /> Partager</button>
+                        </div>
+                      </div>
+                    </div>
+                    <button onClick={() => { setSelectedImage(null); setAnalysisResult(null); }} className="absolute top-6 right-6 p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"><X size={24} /></button>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </main>
+
+      {/* Crop Modal */}
+      <AnimatePresence>
+        {showCropModal && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/90 backdrop-blur-xl">
+            <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white dark:bg-slate-900 rounded-[40px] p-8 max-w-4xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl">
+              <div className="mb-8 flex justify-between items-center">
+                <div>
+                  <h3 className="text-2xl font-black text-slate-900 dark:text-white">{t.crop_modal.title}</h3>
+                  <p className="text-slate-500">{t.crop_modal.subtitle}</p>
+                </div>
+                <button onClick={() => setShowCropModal(false)} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full"><X size={24} /></button>
+              </div>
+              <div className="max-h-[500px] overflow-hidden rounded-[32px] bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+                <ReactCrop crop={crop} onChange={c => setCrop(c)} onComplete={c => setCompletedCrop(c)} aspect={1}>
+                  <img ref={imgRef} src={imageToCrop} onLoad={onImageLoad} alt="Crop" className="max-h-[500px] w-auto" />
+                </ReactCrop>
+              </div>
+              <div className="mt-8 flex gap-4">
+                <button onClick={() => setShowCropModal(false)} className="flex-1 py-4 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-bold rounded-2xl">{t.crop_modal.cancel}</button>
+                <button onClick={handleCropComplete} className="flex-1 py-4 bg-emerald-600 text-white font-black rounded-2xl shadow-lg shadow-emerald-600/20">{t.crop_modal.validate}</button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
-// Sub-components for cleaner code
+// --- Composants Réutilisables ---
 function SensorCard({ icon: Icon, label, value, unit, color, alert, t }) {
   const colors = {
-    blue: 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border-blue-100 dark:border-blue-800',
-    orange: 'bg-orange-50 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400 border-orange-100 dark:border-orange-800',
-    purple: 'bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 border-purple-100 dark:border-purple-800',
-    emerald: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border-emerald-100 dark:border-emerald-800'
+    blue: 'text-blue-600 bg-blue-50 border-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:border-blue-800',
+    orange: 'text-orange-600 bg-orange-50 border-orange-100 dark:bg-orange-900/20 dark:text-orange-400 dark:border-orange-800',
+    purple: 'text-purple-600 bg-purple-50 border-purple-100 dark:bg-purple-900/20 dark:text-purple-400 dark:border-purple-800',
+    indigo: 'text-indigo-600 bg-indigo-50 border-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-400 dark:border-indigo-800',
   };
 
   return (
-    <motion.div
-      whileHover={{ y: -5 }}
-      className={`bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border transition-all duration-300 ${alert ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/20' : 'border-slate-200 dark:border-slate-800'}`}
-    >
-      <div className="flex items-center gap-4">
-        <div className={`p-4 rounded-2xl ${colors[color]} ${alert ? 'bg-rose-500 text-white animate-bounce' : ''}`}>
-          <Icon size={32} />
-        </div>
-        <div>
-          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{label}</p>
-          <div className="flex items-baseline gap-1">
-            <span className="text-3xl font-black text-slate-900 dark:text-white">{value}</span>
-            <span className="text-sm font-bold text-slate-400">{unit}</span>
-          </div>
+    <motion.div whileHover={{ y: -5 }} className={`glass-card glass-card-hover rounded-3xl p-6 relative overflow-hidden group`}>
+      {alert && <div className="absolute top-0 right-0 p-2"><div className="w-2 h-2 rounded-full bg-rose-500 animate-ping"></div></div>}
+      <div className={`p-3 rounded-2xl w-fit mb-4 ${colors[color]} shadow-lg shadow-current/10`}>
+        <Icon size={24} />
+      </div>
+      <div>
+        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">{label}</p>
+        <div className="flex items-end gap-1">
+          <span className="text-2xl font-black text-slate-900 dark:text-white glow-text">
+            {typeof value === 'number' ? value.toFixed(1) : value}
+          </span>
+          <span className="text-sm font-bold text-slate-400 mb-1">{unit}</span>
         </div>
       </div>
-      {alert && (
-        <div className="mt-4 flex items-center gap-2 text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-tighter">
-          <AlertTriangle size={14} /> {t.sensors.alert}
-        </div>
-      )}
+      {alert && <p className="mt-3 text-[10px] font-black text-rose-500 uppercase flex items-center gap-1"><AlertTriangle size={12} /> {t?.sensors?.alert || 'Seuil Critique'}</p>}
     </motion.div>
   );
 }
 
-function AssistantCard({ title, description, icon: Icon, color, loading, result, onAction, actionLabel, isList, t }) {
-  const colorSchemes = {
-    emerald: { bg: 'bg-emerald-50 dark:bg-emerald-900/20', text: 'text-emerald-900 dark:text-emerald-100', border: 'border-emerald-100 dark:border-emerald-800', btn: 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200' },
-    indigo: { bg: 'bg-indigo-50 dark:bg-indigo-900/20', text: 'text-indigo-900 dark:text-indigo-100', border: 'border-indigo-100 dark:border-indigo-800', btn: 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200' }
-  };
-  const theme = colorSchemes[color];
-
+function NPKCard({ n, p, k, t }) {
   return (
-    <div className={`rounded-[32px] p-8 border ${theme.border} ${theme.bg} flex flex-col justify-between shadow-sm`}>
-      <div>
-        <div className="flex items-center gap-3 mb-4">
-          <div className={`${theme.btn.split(' ')[0]} p-2 rounded-xl text-white`}><Icon size={20} /></div>
-          <h4 className={`font-black text-lg ${theme.text}`}>{title}</h4>
-        </div>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mb-8 leading-relaxed font-medium">{description}</p>
-
-        <AnimatePresence>
-          {result && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="bg-white dark:bg-slate-800 p-6 rounded-2xl mb-8 border border-white dark:border-slate-700 shadow-xl shadow-slate-200/50 dark:shadow-none"
-            >
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 text-center">{t.ml_assistants.result_ia}</p>
-              {isList ? (
-                <div className="space-y-2">
-                  {result.map((r, i) => (
-                    <div key={i} className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
-                      <div className={`w-1.5 h-1.5 rounded-full ${theme.btn.split(' ')[0]}`}></div>
-                      {r}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className={`text-2xl font-black text-center uppercase tracking-widest ${theme.text}`}>{result}</div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      <button
-        onClick={onAction}
-        disabled={loading}
-        className={`w-full ${theme.btn} text-white py-4 rounded-2xl font-black text-sm transition-all duration-300 shadow-lg active:scale-95 flex justify-center items-center gap-3`}
-      >
-        {loading ? <Loader2 className="animate-spin" size={20} /> : <Activity size={20} />}
-        {actionLabel}
-      </button>
-    </div>
-  );
-}
-
-function ChatInterface({ sessions, currentSessionId, setCurrentSessionId, onNewChat, onDeleteChat, messages, input, setInput, onSend, isTyping, chatEndRef }) {
-  return (
-    <div className="flex-1 flex h-full bg-white overflow-hidden">
-      {/* Sessions Sidebar */}
-      <div className="w-72 bg-slate-50 border-r border-slate-200 flex flex-col hidden lg:flex">
-        <div className="p-4">
-          <button
-            onClick={onNewChat}
-            className="w-full flex items-center justify-center gap-2 bg-emerald-600 text-white py-3 rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-600/20"
-          >
-            <Plus size={18} />
-            Nouvelle Discussion
-          </button>
-        </div>
-        
-        <div className="flex-1 overflow-y-auto px-4 space-y-2 pb-4">
-          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4 px-2">Historique des sessions</p>
-          {sessions.map((session) => (
-            <div
-              key={session.id}
-              onClick={() => setCurrentSessionId(session.id)}
-              className={`
-                group flex items-center justify-between p-3 rounded-xl cursor-pointer transition-all border
-                ${currentSessionId === session.id 
-                  ? 'bg-white border-emerald-200 text-emerald-700 shadow-sm' 
-                  : 'border-transparent text-slate-600 hover:bg-white hover:border-slate-200'}
-              `}
-            >
-              <div className="flex items-center gap-3 overflow-hidden">
-                <MessageCircle size={16} className={currentSessionId === session.id ? 'text-emerald-500' : 'text-slate-400'} />
-                <span className="text-sm font-bold truncate">{session.title}</span>
-              </div>
-              <button
-                onClick={(e) => onDeleteChat(session.id, e)}
-                className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-rose-50 hover:text-rose-500 rounded-lg transition-all text-slate-400"
-              >
-                <X size={14} />
-              </button>
+    <motion.div whileHover={{ y: -5 }} className="glass-card glass-card-hover rounded-3xl p-6 relative overflow-hidden group">
+      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">
+         <FlaskConical size={14} className="text-emerald-500" />
+         {t.sensors.npk}
+      </p>
+      <div className="flex justify-between items-end h-24">
+        {[
+          { label: 'N', value: n, color: 'bg-indigo-500', glow: 'shadow-indigo-500/50' },
+          { label: 'P', value: p, color: 'bg-emerald-500', glow: 'shadow-emerald-500/50' },
+          { label: 'K', value: k, color: 'bg-amber-500', glow: 'shadow-amber-500/50' }
+        ].map((nut, i) => (
+          <div key={i} className="flex flex-col items-center gap-2 h-full justify-end">
+            <div className="relative w-8 bg-slate-100 dark:bg-slate-800 rounded-full h-16 overflow-hidden">
+               <motion.div 
+                 initial={{ height: 0 }}
+                 animate={{ height: `${Math.min(100, nut.value)}%` }}
+                 className={`absolute bottom-0 w-full ${nut.color} shadow-[0_0_10px_rgba(0,0,0,0.2)] ${nut.glow} transition-all duration-1000`}
+               />
             </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Main Chat Area */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
-        <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 bg-slate-50/30">
-          <div className="max-w-4xl mx-auto space-y-6">
-            {messages.map((msg, i) => (
-              <motion.div
-                key={i}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                <div className={`
-                  max-w-[90%] md:max-w-[80%] p-5 md:p-6 rounded-[24px] md:rounded-[32px] text-sm font-medium shadow-sm leading-relaxed
-                  ${msg.role === 'user' ? 'bg-emerald-600 text-white rounded-tr-none shadow-emerald-200' : 'bg-white text-slate-700 rounded-tl-none border border-slate-100 shadow-slate-100'}
-                `}>
-                  <div className="flex items-center gap-2 mb-3 border-b pb-2 border-current opacity-30">
-                    {msg.role === 'user' ? <Info size={12} /> : <Cpu size={12} />}
-                    <span className="text-[10px] font-black uppercase tracking-widest">
-                      {msg.role === 'user' ? 'Vous' : 'AgriBot Expert'}
-                    </span>
-                  </div>
-                  <ReactMarkdown 
-                    remarkPlugins={[remarkGfm]}
-                    components={{
-                      p: ({node, ...props}) => <p className="mb-2 last:mb-0" {...props} />,
-                      ul: ({node, ...props}) => <ul className="list-disc ml-4 mb-2" {...props} />,
-                      ol: ({node, ...props}) => <ol className="list-decimal ml-4 mb-2" {...props} />,
-                      li: ({node, ...props}) => <li className="mb-1" {...props} />,
-                      a: ({node, ...props}) => <a className={`${msg.role === 'user' ? 'text-emerald-200' : 'text-emerald-600'} underline hover:opacity-80 transition-opacity`} target="_blank" rel="noopener noreferrer" {...props} />,
-                      code: ({node, inline, ...props}) => inline 
-                        ? <code className={`${msg.role === 'user' ? 'bg-emerald-700' : 'bg-slate-100'} px-1 rounded font-mono text-xs`} {...props} />
-                        : <code className="block bg-slate-800 p-4 rounded-2xl text-emerald-400 font-mono text-xs overflow-x-auto my-4 shadow-inner" {...props} />,
-                      strong: ({node, ...props}) => <strong className="font-black" {...props} />,
-                      table: ({node, ...props}) => (
-                        <div className="overflow-x-auto my-4 rounded-2xl border border-slate-200 bg-white">
-                          <table className="min-w-full divide-y divide-slate-200" {...props} />
-                        </div>
-                      ),
-                      th: ({node, ...props}) => <th className="px-4 py-3 bg-slate-50 text-left text-[10px] font-black text-slate-400 uppercase tracking-widest" {...props} />,
-                      td: ({node, ...props}) => <td className="px-4 py-3 text-xs border-t border-slate-100 text-slate-600" {...props} />,
-                    }}
-                  >
-                    {msg.text}
-                  </ReactMarkdown>
-                </div>
-              </motion.div>
-            ))}
-            {isTyping && (
-              <div className="flex justify-start">
-                <div className="bg-white p-6 rounded-3xl rounded-tl-none border border-slate-100 shadow-sm flex gap-1.5">
-                  <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce"></div>
-                  <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.2s]"></div>
-                  <div className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce [animation-delay:0.4s]"></div>
-                </div>
-              </div>
-            )}
-            <div ref={chatEndRef} />
+            <span className="text-[10px] font-black text-slate-500">{nut.label}</span>
           </div>
-        </div>
-
-        {/* Input Area */}
-        <div className="p-4 md:p-6 bg-white border-t border-slate-100">
-          <form onSubmit={onSend} className="max-w-4xl mx-auto flex gap-3 md:gap-4">
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Posez votre question à l'IA AgriBot..."
-              className="flex-1 bg-slate-50 border-2 border-slate-100 rounded-2xl px-4 md:px-6 py-3 md:py-4 text-sm font-medium focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-500 transition-all outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!input.trim()}
-              className="bg-emerald-600 text-white px-4 md:px-8 rounded-2xl hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-all shadow-xl shadow-emerald-600/20 flex items-center justify-center gap-2 font-bold"
-            >
-              <span className="hidden md:inline">Envoyer</span>
-              <Send size={20} />
-            </button>
-          </form>
-          <p className="text-center text-[8px] md:text-[10px] text-slate-400 mt-4 uppercase font-bold tracking-widest">
-            AgriBot peut faire des erreurs. Vérifiez les informations importantes.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function AnalysisHistory({ history, onViewDetail, onDelete }) {
-  return (
-    <div className="p-8 space-y-8">
-      {history.length === 0 ? (
-        <div className="bg-white rounded-[40px] p-20 text-center border-2 border-dashed border-slate-200">
-          <Camera size={64} className="mx-auto text-slate-300 mb-6" />
-          <h3 className="text-2xl font-black text-slate-900 mb-2">Aucun scan enregistré</h3>
-          <p className="text-slate-500">Commencez par scanner une plante pour voir l'historique apparaître ici.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {history.map((item) => (
-            <motion.div
-              key={item.id}
-              whileHover={{ y: -10 }}
-              className="bg-white rounded-[32px] overflow-hidden border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-300 group"
-            >
-              <div className="h-48 relative overflow-hidden">
-                <img src={item.image} alt="Scan" className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110" />
-                <div className={`absolute top-4 right-4 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border-2 ${item.result.is_healthy ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-                  {item.result.is_healthy ? 'Saine' : 'Malade'}
-                </div>
-              </div>
-              <div className="p-6">
-                <div className="flex items-center gap-2 text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">
-                  <Activity size={12} /> {item.date}
-                </div>
-                <h4 className="text-lg font-black text-slate-900 mb-4 truncate">
-                  {item.result.is_healthy ? `Feuille de ${item.result.plante}` : item.result.maladie}
-                </h4>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => onViewDetail(item)}
-                    className="flex-1 bg-slate-900 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors"
-                  >
-                    Voir Rapport
-                  </button>
-                  <button
-                    onClick={() => onDelete(item.id)}
-                    className="p-2.5 bg-rose-50 text-rose-500 rounded-xl hover:bg-rose-100 transition-colors"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ZoneManager({ zones, activeZoneId, onSwitchZone, onAddZone, onDeleteZone }) {
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newZone, setNewZone] = useState({ name: '', area: '', soilType: '', activeCrop: '' });
-
-  return (
-    <div className="p-8 space-y-8">
-      <div className="flex justify-between items-center mb-8">
-        <div>
-          <h3 className="text-2xl font-black text-slate-900">Vos Exploitations</h3>
-          <p className="text-slate-500">Gérez et surveillez vos différentes zones agricoles</p>
-        </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="bg-emerald-600 text-white px-6 py-3 rounded-2xl font-black flex items-center gap-2 shadow-lg shadow-emerald-600/20 hover:bg-emerald-700 transition-all"
-        >
-          <Plus size={20} /> AJOUTER UNE ZONE
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-        {zones.map((zone) => (
-          <motion.div
-            key={zone.id}
-            whileHover={{ y: -5 }}
-            className={`bg-white rounded-[40px] p-8 border-2 transition-all duration-300 ${activeZoneId === zone.id ? 'border-emerald-500 shadow-xl shadow-emerald-500/10' : 'border-slate-100 shadow-sm'}`}
-          >
-            <div className="flex justify-between items-start mb-6">
-              <div className={`p-4 rounded-2xl ${activeZoneId === zone.id ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-400'}`}>
-                <MapPin size={32} />
-              </div>
-              {zones.length > 1 && (
-                <button onClick={() => onDeleteZone(zone.id)} className="text-slate-300 hover:text-rose-500 transition-colors">
-                  <X size={20} />
-                </button>
-              )}
-            </div>
-
-            <h4 className="text-xl font-black text-slate-900 mb-2">{zone.name}</h4>
-            <div className="space-y-3 mb-8">
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-400 font-bold uppercase tracking-widest text-[10px]">Surface</span>
-                <span className="text-slate-700 font-black">{zone.area}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-400 font-bold uppercase tracking-widest text-[10px]">Type de Sol</span>
-                <span className="text-slate-700 font-black">{zone.soilType}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-400 font-bold uppercase tracking-widest text-[10px]">Culture Active</span>
-                <span className="text-emerald-600 font-black">{zone.activeCrop}</span>
-              </div>
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                onClick={() => onSwitchZone(zone.id)}
-                className={`flex-1 py-3 rounded-2xl text-xs font-black transition-all ${activeZoneId === zone.id ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-900 text-white hover:bg-slate-800'}`}
-              >
-                {activeZoneId === zone.id ? 'ZONE ACTIVE' : 'PILOTER CETTE ZONE'}
-              </button>
-            </div>
-          </motion.div>
         ))}
       </div>
-
-      {/* Modal Ajout Zone */}
-      <AnimatePresence>
-        {showAddModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-sm"
-          >
-            <motion.div
-              initial={{ scale: 0.9, y: 20 }}
-              animate={{ scale: 1, y: 0 }}
-              className="bg-white rounded-[40px] p-10 max-w-lg w-full shadow-2xl"
-            >
-              <h3 className="text-2xl font-black text-slate-900 mb-6 tracking-tight">Nouvelle Exploitation</h3>
-              <div className="space-y-6">
-                <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block">Nom de la ferme / zone</label>
-                  <input
-                    type="text"
-                    placeholder="Ex: Ferme de l'Atlas"
-                    className="w-full bg-slate-50 border-none rounded-2xl px-6 py-4 font-bold text-slate-700 focus:ring-2 focus:ring-emerald-500 outline-none"
-                    value={newZone.name}
-                    onChange={(e) => setNewZone({ ...newZone, name: e.target.value })}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block">Surface</label>
-                    <input
-                      type="text"
-                      placeholder="Ex: 5 ha"
-                      className="w-full bg-slate-50 border-none rounded-2xl px-6 py-4 font-bold text-slate-700 focus:ring-2 focus:ring-emerald-500 outline-none"
-                      value={newZone.area}
-                      onChange={(e) => setNewZone({ ...newZone, area: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block">Culture</label>
-                    <input
-                      type="text"
-                      placeholder="Ex: Tomates"
-                      className="w-full bg-slate-50 border-none rounded-2xl px-6 py-4 font-bold text-slate-700 focus:ring-2 focus:ring-emerald-500 outline-none"
-                      value={newZone.activeCrop}
-                      onChange={(e) => setNewZone({ ...newZone, activeCrop: e.target.value })}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block">Type de sol</label>
-                  <select
-                    className="w-full bg-slate-50 border-none rounded-2xl px-6 py-4 font-bold text-slate-700 focus:ring-2 focus:ring-emerald-500 outline-none"
-                    value={newZone.soilType}
-                    onChange={(e) => setNewZone({ ...newZone, soilType: e.target.value })}
-                  >
-                    <option value="">Sélectionner un type</option>
-                    <option value="Argileux">Argileux</option>
-                    <option value="Sableux">Sableux</option>
-                    <option value="Limoneux">Limoneux</option>
-                    <option value="Argilo-limoneux">Argilo-limoneux</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex gap-4 mt-10">
-                <button
-                  onClick={() => setShowAddModal(false)}
-                  className="flex-1 py-4 rounded-2xl font-black text-slate-500 hover:bg-slate-100 transition-all"
-                >
-                  ANNULER
-                </button>
-                <button
-                  onClick={() => {
-                    onAddZone(newZone);
-                    setShowAddModal(false);
-                    setNewZone({ name: '', area: '', soilType: '', activeCrop: '' });
-                  }}
-                  disabled={!newZone.name || !newZone.area}
-                  className="flex-1 bg-emerald-600 text-white py-4 rounded-2xl font-black shadow-lg shadow-emerald-600/20 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-all"
-                >
-                  CRÉER LA ZONE
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    </motion.div>
   );
 }
 
